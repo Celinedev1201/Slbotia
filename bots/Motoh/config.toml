@@ -1,0 +1,8 @@
+# Réglages du bot « Motoh ». Nom et mot de passe sont dans bots/bots.toml.
+[bot]
+nom_affiche = "Motoh"
+lieu_de_depart = "last"
+
+[ia]
+declencheurs_nom = ["Motoh", "Moto"]   # prénoms qui appellent le bot (mot entier, casse ignorée). Sans eux, il ne répond pas.
+active = true         # passe à true quand persona.txt est rempli

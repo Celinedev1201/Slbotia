@@ -1,0 +1,41 @@
+# Copie ce fichier sous le nom bots.toml, ou ajoute les bots avec la page de connexion.
+# Une section par bot : le nom de la section = le nom du dossier bots/<nom>/.
+# Le compte SL est « prenom » ou « prenom.nom ».
+
+# Clés d'API, une par ligne. gemini = la clé Gemini (en ligne).
+# La variable d'environnement GEMINI_API_KEY, si elle est définie, passe avant.
+
+proprietaire = "theoaphrodite Devin"
+
+[cles]
+gemini = "key_here"
+OPENROUTER_API_KEY ="key_here"
+
+[Azazel]
+nom = "azazel.resident"
+mot_de_passe = "REMPLACER"
+
+[ia]
+service = "gemini"
+modele = "gemini-3.5-flash-lite"
+
+# Services d'IA communs à tous les bots (adresse et variable de clé). Clés : section [cles].
+[intime]
+desactiver_reflexion = true
+taille_contexte = 10240
+delai_max_secondes = 90
+modele = "huihui_ai/gemma-4-abliterated:12b"
+
+[services.gemini]
+fournisseur = "openai"
+adresse = "https://generativelanguage.googleapis.com/v1beta/openai"
+cle_api_variable = "GEMINI_API_KEY"
+
+[services.openrouter]
+fournisseur = "openai"
+adresse = "https://openrouter.ai/api/v1"
+cle_api_variable = "OPENROUTER_API_KEY"
+
+[services.ollama]
+fournisseur = "ollama"
+adresse = "http://localhost:11434"

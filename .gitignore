@@ -1,0 +1,14 @@
+bin/
+app/
+obj/
+bots/bots.toml
+bots/*/identifiants.toml
+bots/*/logs/
+bots/*/memoire/
+modeles-whisper/
+*.bak
+*.bak-ao
+*.bak-rlv
+*.bak2
+linden/
+.claude/
