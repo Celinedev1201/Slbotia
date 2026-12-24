@@ -49,10 +49,13 @@ SQLite, mémoire des personnages, personnalité, textes : plan séparé, à vali
   pas le cœur.
 
 ## Choisir l'IA de chaque bot
-Sur la page, colonne « IA » : menu déroulant, puis « Changer ». Trois choix :
-- **Gemini (en ligne)** : défaut pour les nouveaux bots (`gemini-3.5-flash-lite`, clé dans la variable `GEMINI_API_KEY`).
-- **Gemma 4 (local, Ollama)** : `huihui_ai/gemma-4-abliterated:12b`, prévu pour l'intime, donc Azazel.
+Sur la page, colonne « IA » : menu déroulant, puis « Changer ». Choix :
+- **OpenRouter : Prime Intellect 4 (gratuit, défaut)** : `prime-intellect/intellect-4:free`, clé dans `OPENROUTER_API_KEY`.
+- **Gemini 3.5 Flash-Lite (rapide)** : `gemini-3.5-flash-lite`, clé dans `GEMINI_API_KEY`.
+- **Gemini 3.8 Flash** : `gemini-3.8-flash`, clé dans `GEMINI_API_KEY`.
+- **Gemma 4 (local, Ollama)** : `huihui_ai/gemma-4-abliterated:e2b`, local et non censuré.
 - **Gemma e4b (local, Ollama)** : `gemma4:e4b-it-qat`.
+- **OpenRouter : Venice Dolphin Mistral 24B (payant, en option)** : `cognitivecomputations/dolphin-mistral-24b-venice-edition`, clé dans `OPENROUTER_API_KEY`.
 
 Le choix écrit `service` et `modele` dans la section `[ia]` de `bots/<Nom>/config.toml`. L'adresse du service
 et la variable de clé sont communes à tous les bots : elles sont dans `bots/bots.toml`, sections `[services.<nom>]`. Il faut déconnecter le bot avant de changer.
