@@ -123,6 +123,11 @@ public sealed class BotPanel
                 case ("GET", "/"):
                     await Envoyer(ctx, 200, "text/html; charset=utf-8", Page(req.QueryString["msg"]));
                     break;
+                case ("GET", "/img/fond-connexion.png"):
+                case ("GET", "/img/icone-bot.png"):
+                case ("GET", "/img/bienvenue.png"):
+                    await EnvoyerImage(ctx, chemin);
+                    break;
                 case ("GET", "/etat"):
                     await Envoyer(ctx, 200, "application/json; charset=utf-8", Etat());
                     break;
@@ -536,6 +541,30 @@ public sealed class BotPanel
 
     private static string Decoder(string s) => Uri.UnescapeDataString(s.Replace('+', ' '));
 
+    // Images de la page : seulement deux fichiers précis, lus dans le dossier page-connexion (lecture seule).
+    private static async Task EnvoyerImage(HttpListenerContext ctx, string chemin)
+    {
+        var nom = Path.GetFileName(chemin);
+        if (nom != "fond-connexion.png" && nom != "icone-bot.png" && nom != "bienvenue.png")
+        {
+            await Envoyer(ctx, 404, "text/plain; charset=utf-8", "Introuvable.");
+            return;
+        }
+        var fichier = Path.Combine(Path.GetFullPath("page-connexion"), nom);
+        if (!File.Exists(fichier))
+        {
+            await Envoyer(ctx, 404, "text/plain; charset=utf-8", "Introuvable.");
+            return;
+        }
+        var octets = await File.ReadAllBytesAsync(fichier);
+        ctx.Response.StatusCode = 200;
+        ctx.Response.ContentType = "image/png";
+        ctx.Response.AddHeader("Cache-Control", "max-age=3600");
+        ctx.Response.ContentLength64 = octets.Length;
+        await ctx.Response.OutputStream.WriteAsync(octets);
+        ctx.Response.Close();
+    }
+
     private static async Task Envoyer(HttpListenerContext ctx, int code, string type, string corps)
     {
         var octets = Encoding.UTF8.GetBytes(corps);
@@ -613,19 +642,49 @@ public sealed class BotPanel
             <meta charset="utf-8">
             <title>Bots SL — connexion</title>
             <style>
-              body { font-family: system-ui, sans-serif; margin: 2rem auto; max-width: 56rem; color: #222; }
-              h1 { font-size: 1.4rem; }
-              .aide { color: #555; font-size: .9rem; }
-              .message { background: #eef5ff; border-left: 4px solid #3b7ddd; padding: .5rem .8rem; }
-              table { border-collapse: collapse; width: 100%; }
-              th, td { text-align: left; padding: .45rem .6rem; border-bottom: 1px solid #ddd; }
-              .etat.connecte { color: #1a7f37; font-weight: 600; }
-              .etat.arrete { color: #666; }
-              .actions form { display: inline; margin-right: .4rem; }
-              button { padding: .3rem .7rem; cursor: pointer; }
-              button:disabled { opacity: .4; cursor: default; }
-              form.ajout label { display: block; margin: .5rem 0; }
-              form.ajout input { width: 22rem; padding: .3rem; }
+              :root { --rose: #ff6fa5; --violet: #8b5cf6; --bleu: #38bdf8; --jaune: #facc15; --vert: #34d399; --texte: #2d1b3d; --gris: #6b5a7b; }
+              * { box-sizing: border-box; }
+              html { min-height: 100%; background: #e9e4fb url("/img/fond-connexion.png") center / cover fixed no-repeat; }
+              body { font-family: "Trebuchet MS", system-ui, sans-serif; color: var(--texte); max-width: 60rem; margin: 2.5rem auto; padding: 2.2rem 2.4rem 2.8rem; background: rgba(255, 255, 255, .9); border: 2px solid rgba(255, 111, 165, .35); border-radius: 24px; box-shadow: 0 20px 60px rgba(95, 40, 140, .25); animation: apparition .6s ease both; }
+              @keyframes apparition { from { opacity: 0; transform: translateY(12px); } to { opacity: 1; transform: none; } }
+              @keyframes pulse { 0%, 100% { box-shadow: 0 0 0 0 rgba(56, 189, 248, .5); } 50% { box-shadow: 0 0 0 6px rgba(56, 189, 248, 0); } }
+              h1 { font-size: 2.1rem; display: inline-block; margin: 0 0 .2rem; background: linear-gradient(90deg, var(--rose), var(--violet), var(--bleu)); -webkit-background-clip: text; background-clip: text; color: transparent; }
+              h1::before { content: ""; display: inline-block; width: 2.2rem; height: 2.2rem; margin-right: .6rem; vertical-align: middle; background: url("/img/icone-bot.png") center / contain no-repeat; }
+              h2 { color: var(--violet); font-size: 1.25rem; margin-top: 2.2rem; }
+              h2::before { content: "\2726 "; color: var(--rose); }
+              .aide { color: var(--gris); font-size: .95rem; }
+              .message { background: linear-gradient(90deg, #e0f7ff, #ffe4f0); border-radius: 14px; padding: .6rem .9rem; animation: apparition .4s ease both; }
+              table { border-collapse: separate; border-spacing: 0; width: 100%; margin-top: 1.2rem; }
+              th { text-align: left; padding: .6rem .7rem; color: var(--violet); background: rgba(255, 111, 165, .14); white-space: nowrap; }
+              th:first-child { border-radius: 12px 0 0 12px; }
+              th:last-child { border-radius: 0 12px 12px 0; }
+              td { text-align: left; vertical-align: middle; padding: .7rem .6rem; border-bottom: 1px dashed rgba(139, 92, 246, .3); }
+              tbody tr { animation: apparition .4s ease both; transition: background .2s ease; }
+              tbody tr:hover { background: rgba(56, 189, 248, .08); }
+              .etat { display: inline-block; padding: .15rem .65rem; border-radius: 999px; background: #f0eefa; color: var(--gris); font-size: .88rem; white-space: nowrap; }
+              .etat.connecte { background: #d7f5ff; color: #075985; font-weight: 700; animation: pulse 2s ease-in-out infinite; }
+              .vide { text-align: center; color: var(--gris); padding: 1.5rem; }
+              td form { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; margin: 0 0 .4rem; }
+              td:nth-child(4) { min-width: 15rem; }
+              .actions { white-space: nowrap; }
+              .actions form { display: block; margin: 0 0 .4rem; }
+              .actions button { width: 9.5rem; }
+              td form button { min-width: 9rem; }
+              select { font: inherit; width: 15rem; max-width: 100%; padding: .4rem .7rem; border: 2px solid #c4b5fd; border-radius: 999px; background: #fff; color: var(--texte); }
+              button { font: inherit; font-weight: 700; padding: .45rem 1rem; border: 0; border-radius: 999px; color: #fff; background: linear-gradient(135deg, var(--rose), var(--violet)); box-shadow: 0 4px 0 rgba(88, 28, 135, .3); cursor: pointer; transition: transform .15s ease, box-shadow .15s ease, filter .15s ease; }
+              button:hover { transform: translateY(-2px); filter: brightness(1.06); }
+              button:active { transform: translateY(2px); box-shadow: 0 1px 0 rgba(88, 28, 135, .3); }
+              button:focus-visible { outline: 3px solid var(--jaune); outline-offset: 2px; }
+              button:disabled { background: #d4cfe0; color: #6b6078; box-shadow: none; transform: none; filter: none; cursor: default; }
+              button.connecter { background: linear-gradient(135deg, var(--bleu), var(--violet)); }
+              button.deconnecter { background: linear-gradient(135deg, #fb923c, var(--rose)); }
+              form.ajout { margin-top: 0; background: #ffffff url("/img/bienvenue.png") right 1.2rem bottom 1rem / 8rem no-repeat; padding: 1rem 9.5rem 1.2rem 1.3rem; min-height: 11rem; border-radius: 18px; box-shadow: 0 8px 24px rgba(139, 92, 246, .15); }
+              form.ajout label { display: block; margin: .6rem 0; font-weight: 600; color: var(--violet); }
+              form.ajout input { display: block; margin-top: .3rem; width: 22rem; max-width: 100%; font: inherit; padding: .45rem .7rem; border: 2px solid #c4b5fd; border-radius: 12px; transition: border-color .2s ease, box-shadow .2s ease; }
+              form.ajout input:focus { outline: none; border-color: var(--bleu); box-shadow: 0 0 0 4px rgba(56, 189, 248, .25); }
+              form.ajout button { margin-top: .5rem; }
+              @media (max-width: 760px) { body { padding: 1.2rem; } table { display: block; overflow-x: auto; } form.ajout { padding-right: 1.3rem; background-image: none; } }
+              @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
             </style>
             </head>
             <body>

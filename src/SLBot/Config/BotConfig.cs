@@ -155,12 +155,17 @@ public sealed record BotConfig
 
         var displayName = Str(c, "bot.nom_affiche", first);
         var botsToml = LireBotsToml(folder); // [ia] de bots.toml (commun) l'emporte sur le config du bot
+        // Noms d'appel et mots du mode intime : ceux du rôle actif (page admin), sinon ceux du config du bot.
+        var (rolesNoms, rolesMots) = SLBot.Memory.BaseBots.DeclencheursPour(folder);
+        var appels = rolesNoms.Count > 0
+            ? rolesNoms.Prepend(displayName).Prepend(first)
+            : StrList(c, "bot.surnoms_appel").Concat(StrList(c, "ia.declencheurs_nom")).Prepend(displayName).Prepend(first);
 
         var cfg = new BotConfig
         {
             Folder = folder,
             DisplayName = displayName,
-            CallNames = StrList(c, "bot.surnoms_appel").Concat(StrList(c, "ia.declencheurs_nom")).Prepend(displayName).Prepend(first)
+            CallNames = appels
                 .Where(n => n.Trim().Length > 0).Distinct(StringComparer.OrdinalIgnoreCase).ToList(),
             Owner = owner,
             StartLocation = Str(c, "bot.lieu_de_depart", "last").Trim(),
@@ -281,7 +286,7 @@ public sealed record BotConfig
                 SceneLines = Clamp((int)Num(ci, "intime.lignes_scene", 20), 4, 200),
             },
             IntimateAutoMinutes = Clamp((int)Num(ci, "intime.duree_minutes", 20), 1, 600),
-            IntimateTriggerWords = StrList(ci, "intime.mots_declencheurs"),
+            IntimateTriggerWords = rolesMots.Count > 0 ? rolesMots : StrList(ci, "intime.mots_declencheurs"),
         };
     }
 

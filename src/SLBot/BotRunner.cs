@@ -29,7 +29,9 @@ public sealed class BotRunner
     {
         _cfg = cfg;
         _ai = cfg.AiEnabled ? new AiClient(cfg) : null;
-        _memory = cfg.MemoryEnabled && cfg.AiEnabled ? new MemoryStore(cfg.MemoryFile, cfg.MaxNotesPerAvatar) : null;
+        // Base partagée (base\slbot.db) : création, imports unique des anciens fichiers, rôle initial.
+        BaseBots.Preparer(cfg.Folder);
+        _memory = cfg.MemoryEnabled && cfg.AiEnabled ? new MemoryStore(cfg.Folder, cfg.MaxNotesPerAvatar) : null;
         _aiIntime = cfg.IntimateAi is not null ? new AiClient(cfg.IntimateAi) : null;
         _aiCalme = cfg.CalmAi is not null ? new AiClient(cfg.CalmAi) : null;
         _conv = new ConversationManager(cfg, _ai, _aiIntime, _aiCalme, _memory);
@@ -256,6 +258,7 @@ public sealed class BotRunner
             CalmAi = fresh.CalmAi,
             IntimateAutoMinutes = fresh.IntimateAutoMinutes,
             IntimateTriggerWords = fresh.IntimateTriggerWords,
+            CallNames = fresh.CallNames,
         };
 
         if (fresh.AiEnabled != _cfg.AiEnabled)

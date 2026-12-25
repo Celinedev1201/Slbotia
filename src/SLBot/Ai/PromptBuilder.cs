@@ -18,7 +18,8 @@ public static partial class PromptBuilder
         IReadOnlyList<CharacterSheet>? sheets = null, IReadOnlyList<string>? recentOpenings = null)
     {
         var sb = new StringBuilder();
-        sb.AppendLine(cfg.Persona.Trim());
+        // Persona : rôle actif de la base (versionné) ; à défaut, persona.txt.
+        sb.AppendLine(BaseBots.PersonaPour(cfg.Folder, cfg.Persona).Trim());
         sb.AppendLine();
         if (cfg.StyleExamples.Length > 0)
         {
@@ -102,7 +103,22 @@ public static partial class PromptBuilder
             else
                 sb.AppendLine("- C'est votre première rencontre, ou presque.");
             foreach (var n in who.OwnerNotes) sb.AppendLine($"- (Info de ton propriétaire) {n}");
-            foreach (var n in who.Notes) sb.AppendLine($"- {n}");
+            // Résumé de la personne (10 lignes au plus) ; sinon, les notes brutes.
+            if (who.Resume.Length > 0)
+            {
+                sb.AppendLine("- Ce que tu retiens d'elle :");
+                foreach (var l in who.Resume.Split('\n')) sb.AppendLine($"  {l}");
+            }
+            else
+            {
+                foreach (var n in who.Notes) sb.AppendLine($"- {n}");
+            }
+            // Derniers échanges (résumés courts seulement, jamais le journal complet).
+            if (who.Echanges.Count > 0)
+            {
+                sb.AppendLine("- Vos derniers échanges :");
+                foreach (var e in who.Echanges) sb.AppendLine($"  {e.Replace("\n", " / ")}");
+            }
 
             sb.AppendLine();
             sb.AppendLine("=== Mémoire (balises invisibles) ===");

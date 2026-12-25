@@ -1,7 +1,7 @@
-using System.Text.Encodings.Web;
-using System.Text.Json;
-using System.Text.Json.Serialization;
+using System.Globalization;
+using Microsoft.Data.Sqlite;
 using SLBot.Util;
+using static SLBot.Memory.BaseBots;
 
 namespace SLBot.Memory;
 
@@ -19,56 +19,106 @@ public sealed class AvatarRecord
     public int Conversations { get; set; }
     /// <summary>Vrai si le bot a déjà parlé avec cette personne dans le chat local (pas seulement en IM).</summary>
     public bool MetInLocal { get; set; }
+    /// <summary>Résumé de la personne (10 lignes au plus, séparées par des retours à la ligne). Vide si pas encore de note.</summary>
+    public string Resume { get; set; } = "";
+    /// <summary>Résumés des derniers échanges (3 à 4 lignes chacun), du plus ancien au plus récent.</summary>
+    public List<string> Echanges { get; set; } = new();
 
-    [JsonIgnore]
     public string BestName => !string.IsNullOrWhiteSpace(DisplayName) ? DisplayName
         : !string.IsNullOrWhiteSpace(UserName) ? UserName : Id;
 }
 
 /// <summary>
-/// Mémoire durable du bot : un fichier JSON lisible (memoire/avatars.json),
-/// une fiche par avatar, retrouvée par son UUID. Remplie automatiquement.
+/// Mémoire durable du bot, dans la base partagée (base\slbot.db, voir BaseBots).
+/// Une personne = une ligne de « personnes » pour ce bot. Effacer une personne l'archive (ligne gardée, « archivee = 1 »).
+/// Chaque écriture part tout de suite dans la base : il n'y a plus de sauvegarde différée.
 /// </summary>
-public sealed class MemoryStore
+public sealed class MemoryStore : IDisposable
 {
-    private static readonly JsonSerializerOptions JsonOpts = new()
-    {
-        WriteIndented = true,
-        Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping, // garde les accents lisibles
-    };
-
-    private readonly string _file;
+    private readonly SqliteConnection _db;
+    private readonly long _bot;
     private readonly int _maxNotes;
     private readonly object _sync = new();
-    private Dictionary<string, AvatarRecord> _records = new(StringComparer.OrdinalIgnoreCase);
-    private Timer? _saveTimer;
 
-    public MemoryStore(string file, int maxNotes)
+    public MemoryStore(string dossierBot, int maxNotes)
     {
-        _file = file;
         _maxNotes = maxNotes;
-        Load();
+        _db = Ouvrir(Chemin(dossierBot));
+        _bot = IdBot(_db, NomBot(dossierBot));
     }
 
-    private void Load()
+    public void Dispose()
     {
-        try
+        lock (_sync) _db.Dispose();
+    }
+
+    private static string T(string? s) => (s ?? "").Trim();
+
+    private static DateTime Date(string s) =>
+        DateTime.TryParse(s, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var d) ? d : DateTime.Now;
+
+    /// <summary>Identifiant interne de la personne active (non archivée) pour cet avatar.</summary>
+    private long? IdPersonne(string avatarId)
+    {
+        using var c = Cmd(_db, "SELECT id FROM personnes WHERE bot_id = @b AND avatar_id = @a AND archivee = 0",
+            ("@b", _bot), ("@a", avatarId));
+        return c.ExecuteScalar() is long l ? l : null;
+    }
+
+    /// <summary>Rôle actif du bot (les notes écrites par l'IA y sont rattachées), ou null s'il n'y en a pas.</summary>
+    private long? RoleActif()
+    {
+        using var c = Cmd(_db, "SELECT id FROM roles WHERE bot_id = @b AND actif = 1", ("@b", _bot));
+        return c.ExecuteScalar() is long l ? l : null;
+    }
+
+    private AvatarRecord? Charger(long pid)
+    {
+        AvatarRecord rec;
+        using (var c = Cmd(_db,
+                   "SELECT avatar_id, nom_compte, nom_affiche, surnom, premiere_vue, derniere_vue, conversations, rencontree_en_local " +
+                   "FROM personnes WHERE id = @p", ("@p", pid)))
+        using (var r = c.ExecuteReader())
         {
-            if (!File.Exists(_file)) return;
-            var json = File.ReadAllText(_file);
-            var list = JsonSerializer.Deserialize<List<AvatarRecord>>(json, JsonOpts) ?? new();
-            _records = list.Where(r => r.Id.Length > 0)
-                .ToDictionary(r => r.Id, StringComparer.OrdinalIgnoreCase);
-            Log.Info($"Mémoire chargée : {_records.Count} fiche(s).");
+            if (!r.Read()) return null;
+            rec = new AvatarRecord
+            {
+                Id = r.GetString(0),
+                UserName = r.GetString(1),
+                DisplayName = r.GetString(2),
+                Nickname = r.GetString(3),
+                FirstSeen = Date(r.GetString(4)),
+                LastSeen = Date(r.GetString(5)),
+                Conversations = r.GetInt32(6),
+                MetInLocal = r.GetInt64(7) == 1,
+            };
         }
-        catch (Exception ex)
+        using (var n = Cmd(_db, "SELECT texte, origine FROM notes WHERE personne_id = @p AND archivee = 0 ORDER BY id", ("@p", pid)))
+        using (var r = n.ExecuteReader())
         {
-            // On ne détruit jamais un fichier illisible : on le met de côté.
-            var backup = _file + $".illisible-{DateTime.Now:yyyyMMdd-HHmmss}";
-            try { File.Copy(_file, backup); } catch { /* ignoré */ }
-            Log.Error($"Mémoire illisible, copie de secours : {backup}", ex);
-            _records = new(StringComparer.OrdinalIgnoreCase);
+            while (r.Read())
+            {
+                if (r.GetString(1) == "proprietaire") rec.OwnerNotes.Add(r.GetString(0));
+                else rec.Notes.Add(r.GetString(0));
+            }
         }
+        using (var rs = Cmd(_db, "SELECT texte FROM resumes WHERE personne_id = @p", ("@p", pid)))
+            rec.Resume = rs.ExecuteScalar() as string ?? "";
+        using (var e = Cmd(_db, "SELECT resume FROM (SELECT id, resume FROM echanges WHERE personne_id = @p AND resume <> '' ORDER BY id DESC LIMIT 3) ORDER BY id",
+                   ("@p", pid)))
+        using (var r = e.ExecuteReader())
+            while (r.Read()) rec.Echanges.Add(r.GetString(0));
+        return rec;
+    }
+
+    private List<string> Textes(long pid, string origine)
+    {
+        var liste = new List<string>();
+        using var c = Cmd(_db, "SELECT texte FROM notes WHERE personne_id = @p AND origine = @o AND archivee = 0",
+            ("@p", pid), ("@o", origine));
+        using var r = c.ExecuteReader();
+        while (r.Read()) liste.Add(r.GetString(0));
+        return liste;
     }
 
     /// <summary>Retourne la fiche (créée si besoin) et met à jour noms et date de visite.</summary>
@@ -76,33 +126,45 @@ public sealed class MemoryStore
     {
         lock (_sync)
         {
-            if (!_records.TryGetValue(id, out var r))
+            var now = Maintenant();
+            var pid = IdPersonne(id);
+            if (pid is null)
             {
-                r = new AvatarRecord { Id = id, FirstSeen = DateTime.Now };
-                _records[id] = r;
+                using var ins = Cmd(_db,
+                    "INSERT INTO personnes(bot_id, avatar_id, nom_compte, nom_affiche, premiere_vue, derniere_vue) VALUES(@b, @a, @u, @d, @n, @n)",
+                    ("@b", _bot), ("@a", id), ("@u", T(userName)), ("@d", T(displayName)), ("@n", now));
+                ins.ExecuteNonQuery();
+                pid = IdPersonne(id);
             }
-            if (!string.IsNullOrWhiteSpace(userName)) r.UserName = userName!;
-            if (!string.IsNullOrWhiteSpace(displayName)) r.DisplayName = displayName!;
-            r.LastSeen = DateTime.Now;
-            ScheduleSave();
-            return Clone(r);
+            else
+            {
+                using var upd = Cmd(_db,
+                    "UPDATE personnes SET nom_compte = CASE WHEN @u = '' THEN nom_compte ELSE @u END, " +
+                    "nom_affiche = CASE WHEN @d = '' THEN nom_affiche ELSE @d END, derniere_vue = @n WHERE id = @p",
+                    ("@u", T(userName)), ("@d", T(displayName)), ("@n", now), ("@p", pid.Value));
+                upd.ExecuteNonQuery();
+            }
+            return Charger(pid!.Value)!;
         }
     }
 
     public AvatarRecord? Get(string id)
     {
-        lock (_sync) return _records.TryGetValue(id, out var r) ? Clone(r) : null;
+        lock (_sync)
+        {
+            var pid = IdPersonne(id);
+            return pid is null ? null : Charger(pid.Value);
+        }
     }
 
     public void CountConversation(string id, TimeSpan sinceLast)
     {
         lock (_sync)
         {
-            if (_records.TryGetValue(id, out var r) && sinceLast > TimeSpan.FromMinutes(30))
-            {
-                r.Conversations++;
-                ScheduleSave();
-            }
+            var pid = IdPersonne(id);
+            if (pid is null || sinceLast <= TimeSpan.FromMinutes(30)) return;
+            using var c = Cmd(_db, "UPDATE personnes SET conversations = conversations + 1 WHERE id = @p", ("@p", pid.Value));
+            c.ExecuteNonQuery();
         }
     }
 
@@ -110,11 +172,10 @@ public sealed class MemoryStore
     {
         lock (_sync)
         {
-            if (_records.TryGetValue(id, out var r) && !r.MetInLocal)
-            {
-                r.MetInLocal = true;
-                ScheduleSave();
-            }
+            var pid = IdPersonne(id);
+            if (pid is null) return;
+            using var c = Cmd(_db, "UPDATE personnes SET rencontree_en_local = 1 WHERE id = @p AND rencontree_en_local = 0", ("@p", pid.Value));
+            c.ExecuteNonQuery();
         }
     }
 
@@ -122,36 +183,41 @@ public sealed class MemoryStore
     public bool IsKnown(string id)
     {
         lock (_sync)
-            return _records.TryGetValue(id, out var r) && (r.MetInLocal || r.OwnerNotes.Count > 0);
+        {
+            using var c = Cmd(_db,
+                "SELECT COUNT(*) FROM personnes p WHERE p.bot_id = @b AND p.avatar_id = @a AND p.archivee = 0 AND (" +
+                "p.rencontree_en_local = 1 OR EXISTS (SELECT 1 FROM notes n WHERE n.personne_id = p.id " +
+                "AND n.origine = 'proprietaire' AND n.archivee = 0))",
+                ("@b", _bot), ("@a", id));
+            return (long)c.ExecuteScalar()! > 0;
+        }
     }
 
     public void SetNickname(string id, string nickname)
     {
-        nickname = nickname.Trim();
+        nickname = TextTools.CollapseSpaces(nickname);
         if (nickname.Length == 0 || nickname.Length > 60) return;
         lock (_sync)
         {
-            if (!_records.TryGetValue(id, out var r)) return;
-            if (r.Nickname == nickname) return;
-            r.Nickname = nickname;
-            Log.Info($"Mémoire : surnom de {r.BestName} → « {nickname} »");
-            ScheduleSave();
+            var pid = IdPersonne(id);
+            if (pid is null) return;
+            using var c = Cmd(_db, "UPDATE personnes SET surnom = @s WHERE id = @p AND surnom <> @s", ("@s", nickname), ("@p", pid.Value));
+            if (c.ExecuteNonQuery() > 0) Log.Info($"Mémoire : surnom de {Charger(pid.Value)?.BestName} → « {nickname} »");
         }
     }
 
     public void AddNote(string id, string note, bool fromOwner = false)
     {
-        note = TextTools.CollapseSpaces(note);
+        note = Nettoyer(note);
         if (note.Length == 0) return;
-        if (note.Length > 200) note = note[..200];
         lock (_sync)
         {
-            if (!_records.TryGetValue(id, out var r)) return;
-            var list = fromOwner ? r.OwnerNotes : r.Notes;
-            if (list.Any(n => TextTools.Normalize(n) == TextTools.Normalize(note))) return;
-            list.Add(note);
-            Log.Info($"Mémoire : note pour {r.BestName} → « {note} »");
-            ScheduleSave();
+            var pid = IdPersonne(id);
+            if (pid is null) return;
+            var origine = fromOwner ? "proprietaire" : "ia";
+            if (Textes(pid.Value, origine).Any(n => TextTools.Normalize(n) == TextTools.Normalize(note))) return;
+            AjouterNote(_db, pid.Value, note, origine, origine == "ia" ? RoleActif() : null, DateTime.Now);
+            Log.Info($"Mémoire : note pour {Charger(pid.Value)?.BestName} → « {note} »");
         }
     }
 
@@ -163,92 +229,131 @@ public sealed class MemoryStore
     {
         lock (_sync)
         {
-            if (!_records.TryGetValue(id, out var r))
+            var now = Maintenant();
+            var pid = IdPersonne(id);
+            if (pid is null)
             {
-                r = new AvatarRecord { Id = id, FirstSeen = DateTime.Now, LastSeen = DateTime.Now };
-                _records[id] = r;
+                using var ins = Cmd(_db,
+                    "INSERT INTO personnes(bot_id, avatar_id, nom_compte, premiere_vue, derniere_vue) VALUES(@b, @a, @u, @n, @n)",
+                    ("@b", _bot), ("@a", id), ("@u", T(userName)), ("@n", now));
+                ins.ExecuteNonQuery();
+                pid = IdPersonne(id);
             }
-            if (r.UserName.Length == 0) r.UserName = userName;
-            if (!string.IsNullOrWhiteSpace(nickname)) r.Nickname = nickname.Trim();
+            var p = pid!.Value;
+            using (var u = Cmd(_db, "UPDATE personnes SET nom_compte = CASE WHEN nom_compte = '' THEN @u ELSE nom_compte END WHERE id = @p",
+                       ("@u", T(userName)), ("@p", p)))
+                u.ExecuteNonQuery();
+            if (!string.IsNullOrWhiteSpace(nickname))
+                using (var s = Cmd(_db, "UPDATE personnes SET surnom = @s WHERE id = @p", ("@s", nickname.Trim()), ("@p", p)))
+                    s.ExecuteNonQuery();
+
+            var existantes = Textes(p, "proprietaire").Select(TextTools.Normalize).ToHashSet();
             foreach (var raw in notes)
             {
-                var note = TextTools.CollapseSpaces(raw);
-                if (note.Length == 0) continue;
-                if (!r.OwnerNotes.Any(n => TextTools.Normalize(n) == TextTools.Normalize(note))) r.OwnerNotes.Add(note);
+                var note = Nettoyer(raw);
+                if (note.Length == 0 || !existantes.Add(TextTools.Normalize(note))) continue;
+                AjouterNote(_db, p, note, "proprietaire", null, DateTime.Now);
             }
-            r.Conversations = Math.Max(r.Conversations, 1);
-            ScheduleSave();
+            using var conv = Cmd(_db, "UPDATE personnes SET conversations = MAX(conversations, 1) WHERE id = @p", ("@p", p));
+            conv.ExecuteNonQuery();
         }
     }
 
     public bool NeedsCompaction(string id)
     {
-        lock (_sync) return _records.TryGetValue(id, out var r) && r.Notes.Count > _maxNotes;
+        lock (_sync)
+        {
+            var pid = IdPersonne(id);
+            if (pid is null) return false;
+            using var c = Cmd(_db, "SELECT COUNT(*) FROM notes WHERE personne_id = @p AND origine = 'ia' AND archivee = 0", ("@p", pid.Value));
+            return (long)c.ExecuteScalar()! > _maxNotes;
+        }
     }
 
+    /// <summary>Remplace les notes de l'IA par leur version résumée. Les anciennes restent en archive.</summary>
     public void ReplaceNotes(string id, List<string> notes)
     {
         lock (_sync)
         {
-            if (!_records.TryGetValue(id, out var r)) return;
-            r.Notes = notes.Select(TextTools.CollapseSpaces).Where(n => n.Length > 0).Take(_maxNotes).ToList();
-            ScheduleSave();
+            var pid = IdPersonne(id);
+            if (pid is null) return;
+            using (var arch = Cmd(_db, "UPDATE notes SET archivee = 1 WHERE personne_id = @p AND origine = 'ia' AND archivee = 0", ("@p", pid.Value)))
+                arch.ExecuteNonQuery();
+            var role = RoleActif();
+            foreach (var n in notes.Select(TextTools.CollapseSpaces).Where(n => n.Length > 0).Take(_maxNotes))
+                AjouterNote(_db, pid.Value, n, "ia", role, DateTime.Now);
         }
     }
 
+    /// <summary>Efface une personne : elle est archivée (ses notes et ses échanges restent dans la base).</summary>
     public bool Forget(string id)
     {
         lock (_sync)
         {
-            var ok = _records.Remove(id);
-            if (ok) ScheduleSave();
-            return ok;
+            using var c = Cmd(_db, "UPDATE personnes SET archivee = 1 WHERE bot_id = @b AND avatar_id = @a AND archivee = 0",
+                ("@b", _bot), ("@a", id));
+            return c.ExecuteNonQuery() > 0;
         }
     }
 
-    /// <summary>Recherche par UUID, nom d'utilisateur, nom affiché ou surnom.</summary>
+    /// <summary>Recherche par UUID, nom d'utilisateur, nom affiché ou surnom (personnes actives seulement).</summary>
     public List<AvatarRecord> Find(string query)
     {
         var q = TextTools.Normalize(query.Trim());
         lock (_sync)
         {
-            if (_records.TryGetValue(query.Trim(), out var exact)) return new() { Clone(exact) };
-            return _records.Values
-                .Where(r => TextTools.Normalize(r.UserName).Contains(q)
-                            || TextTools.Normalize(r.DisplayName).Contains(q)
-                            || (r.Nickname.Length > 0 && TextTools.Normalize(r.Nickname).Contains(q)))
-                .Select(Clone).ToList();
+            var exact = IdPersonne(query.Trim());
+            if (exact is not null) return new() { Charger(exact.Value)! };
+
+            var candidats = new List<long>();
+            var noms = new List<(string compte, string affiche, string surnom)>();
+            using (var c = Cmd(_db, "SELECT id, nom_compte, nom_affiche, surnom FROM personnes WHERE bot_id = @b AND archivee = 0", ("@b", _bot)))
+            using (var r = c.ExecuteReader())
+            {
+                while (r.Read())
+                {
+                    var compte = TextTools.Normalize(r.GetString(1));
+                    var affiche = TextTools.Normalize(r.GetString(2));
+                    var surnom = TextTools.Normalize(r.GetString(3));
+                    if (compte.Contains(q) || affiche.Contains(q) || (surnom.Length > 0 && surnom.Contains(q)))
+                        candidats.Add(r.GetInt64(0));
+                }
+            }
+            return candidats.Select(Charger).Where(x => x is not null).Select(x => x!).ToList();
         }
     }
 
-    private void ScheduleSave()
+    /// <summary>
+    /// Journalise un échange complet (texte reçu et réponse) pour une personne connue. Renvoie l'identifiant de l'échange,
+    /// ou null si la personne n'existe pas. Le résumé court est ajouté ensuite (SetResumeEchange).
+    /// </summary>
+    public long? JournaliserEchange(string avatarId, string canal, string recu, string repondu)
     {
-        // Regroupe les écritures : une sauvegarde au plus toutes les 3 secondes.
-        _saveTimer ??= new Timer(_ => SaveNow(), null, Timeout.Infinite, Timeout.Infinite);
-        _saveTimer.Change(3000, Timeout.Infinite);
+        lock (_sync)
+        {
+            var pid = IdPersonne(avatarId);
+            if (pid is null) return null;
+            return BaseBots.JournaliserEchange(_db, _bot, RoleActif(), pid.Value, canal, recu, repondu);
+        }
     }
 
+    public void SetResumeEchange(long echange, string resume)
+    {
+        lock (_sync)
+        {
+            using var c = Cmd(_db, "UPDATE echanges SET resume = @r WHERE id = @e", ("@r", resume.Trim()), ("@e", echange));
+            c.ExecuteNonQuery();
+        }
+    }
+
+    /// <summary>Archive d'un message (local ou IM), reçu ou envoyé par le bot. Ne crée aucune personne.</summary>
+    public void JournaliserMessage(string avatarId, string nom, bool deBot, string canal, string texte)
+    {
+        lock (_sync) BaseBots.JournaliserMessage(_db, _bot, avatarId, nom, deBot, canal, texte, DateTime.Now);
+    }
+
+    /// <summary>Sans effet : chaque écriture est déjà dans la base. Gardé pour les appels existants.</summary>
     public void SaveNow()
     {
-        List<AvatarRecord> snapshot;
-        lock (_sync) snapshot = _records.Values.Select(Clone).OrderBy(r => r.BestName).ToList();
-        try
-        {
-            Directory.CreateDirectory(Path.GetDirectoryName(_file)!);
-            var tmp = _file + ".tmp";
-            File.WriteAllText(tmp, JsonSerializer.Serialize(snapshot, JsonOpts));
-            File.Move(tmp, _file, overwrite: true);
-        }
-        catch (Exception ex)
-        {
-            Log.Error("Impossible d'enregistrer la mémoire", ex);
-        }
     }
-
-    private static AvatarRecord Clone(AvatarRecord r) => new()
-    {
-        Id = r.Id, UserName = r.UserName, DisplayName = r.DisplayName, Nickname = r.Nickname,
-        Notes = new List<string>(r.Notes), OwnerNotes = new List<string>(r.OwnerNotes),
-        FirstSeen = r.FirstSeen, LastSeen = r.LastSeen, Conversations = r.Conversations, MetInLocal = r.MetInLocal,
-    };
 }

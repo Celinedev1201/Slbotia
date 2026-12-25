@@ -11,6 +11,14 @@ Console.OutputEncoding = Encoding.UTF8;
 if (args.Length >= 1 && args[0].Equals("--panneau", StringComparison.OrdinalIgnoreCase))
     return await SLBot.Panel.BotPanel.RunAsync(args[1..]);
 
+// Page admin de la base partagée (127.0.0.1, sans mot de passe) : lancée par Admin-base.bat depuis la racine du projet.
+if (args.Length >= 1 && args[0].Equals("--admin", StringComparison.OrdinalIgnoreCase))
+{
+    using var ctsAdmin = new CancellationTokenSource();
+    Console.CancelKeyPress += (_, e) => { e.Cancel = true; ctsAdmin.Cancel(); };
+    return await SLBot.Web.AdminBase.RunAsync(Directory.GetCurrentDirectory(), ctsAdmin.Token);
+}
+
 if (args.Length < 1)
 {
     Console.WriteLine("Utilisation : SLBot <dossier du bot>");

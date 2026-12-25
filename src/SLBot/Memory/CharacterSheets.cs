@@ -1,77 +1,65 @@
+using Microsoft.Data.Sqlite;
 using SLBot.Util;
+using static SLBot.Memory.BaseBots;
 
 namespace SLBot.Memory;
 
-/// <summary>Une fiche de personnage écrite par le propriétaire (dossier fiches\).</summary>
+/// <summary>Une fiche de personnage (table « fiches » de la base partagée).</summary>
 public sealed record CharacterSheet(string Title, IReadOnlyList<string> Names, string Text);
 
 /// <summary>
-/// Fiches de personnages : un fichier texte par personnage dans le dossier « fiches » du bot.
+/// Fiches de personnages du bot, lues dans la base partagée (table « fiches », une ligne par personnage).
+/// Les fiches se gèrent dans la page admin. Les anciens fichiers fiches\*.txt sont importés une seule fois
+/// (voir BaseBots). La liste est relue à chaque demande : une modification est prise en compte au message suivant.
 ///
-///   fiches\Théoa.txt
-///     noms : Théoa, Theo, Nériah, theoaphrodite.devin
-///     (ligne vide)
-///     Texte libre, sur autant de paragraphes que tu veux…
-///
-/// La première ligne « noms : … » est facultative : le nom du fichier compte toujours comme un nom.
-/// Mets-y le nom d'utilisateur SL du personnage s'il a un avatar, et les surnoms par lesquels on l'appelle.
-/// Une fiche est envoyée à l'IA quand le personnage parle, est présent dans la scène, ou est nommé.
-/// Les fichiers sont relus automatiquement quand tu les modifies.
+/// Champ « noms » : noms d'utilisateur SL, prénoms et surnoms séparés par des virgules.
+/// Le titre compte toujours comme un nom.
 /// </summary>
-public sealed class CharacterSheets
+public sealed class CharacterSheets : IDisposable
 {
-    private readonly string _folder;
     private readonly int _maxChars;
     private readonly object _sync = new();
-    private List<CharacterSheet> _sheets = new();
-    private DateTime _loadedStamp = DateTime.MinValue;
-    private int _loadedCount = -1;
+    private readonly SqliteConnection _db;
+    private readonly long _bot;
 
-    public CharacterSheets(string botFolder, int maxChars)
+    public CharacterSheets(string dossierBot, int maxChars)
     {
-        _folder = Path.Combine(botFolder, "fiches");
         _maxChars = maxChars;
+        _db = Ouvrir(Chemin(dossierBot));
+        _bot = IdBot(_db, NomBot(dossierBot));
     }
 
-    public int Count { get { ReloadIfChanged(); lock (_sync) return _sheets.Count; } }
-
-    private void ReloadIfChanged()
+    public void Dispose()
     {
-        if (!Directory.Exists(_folder)) return;
-        var files = Directory.GetFiles(_folder, "*.txt");
-        var stamp = files.Length == 0 ? DateTime.MinValue : files.Max(File.GetLastWriteTimeUtc);
+        lock (_sync) _db.Dispose();
+    }
+
+    public int Count => Charger().Count;
+
+    /// <summary>Lit toutes les fiches du bot. En cas d'erreur, renvoie une liste vide et le journal le signale.</summary>
+    private List<CharacterSheet> Charger()
+    {
+        var list = new List<CharacterSheet>();
         lock (_sync)
         {
-            if (stamp == _loadedStamp && files.Length == _loadedCount) return;
-            var list = new List<CharacterSheet>();
-            foreach (var f in files.OrderBy(x => x))
+            try
             {
-                try
+                using var c = Cmd(_db, "SELECT titre, noms, texte FROM fiches WHERE bot_id = @b AND texte <> '' ORDER BY titre", ("@b", _bot));
+                using var r = c.ExecuteReader();
+                while (r.Read())
                 {
-                    var lines = File.ReadAllLines(f).ToList();
-                    var title = Path.GetFileNameWithoutExtension(f);
-                    var names = new List<string> { title };
-                    if (lines.Count > 0 && TextTools.Normalize(lines[0]).TrimStart().StartsWith("noms"))
-                    {
-                        var colon = lines[0].IndexOf(':');
-                        if (colon >= 0)
-                            names.AddRange(lines[0][(colon + 1)..].Split(',').Select(n => n.Trim()).Where(n => n.Length > 1));
-                        lines.RemoveAt(0);
-                    }
-                    var text = string.Join("\n", lines).Trim();
-                    if (text.Length == 0) continue;
-                    list.Add(new CharacterSheet(title, names.Distinct(StringComparer.OrdinalIgnoreCase).ToList(), text));
-                }
-                catch (Exception ex)
-                {
-                    Log.Warn($"Fiche illisible {Path.GetFileName(f)} : {ex.Message}");
+                    var titre = r.GetString(0);
+                    var names = new List<string> { titre };
+                    names.AddRange(r.GetString(1).Split(',').Select(n => n.Trim()).Where(n => n.Length > 1));
+                    list.Add(new CharacterSheet(titre, names.Distinct(StringComparer.OrdinalIgnoreCase).ToList(), r.GetString(2).Trim()));
                 }
             }
-            _sheets = list;
-            _loadedStamp = stamp;
-            _loadedCount = files.Length;
-            Log.Info($"Fiches de personnages : {list.Count} chargée(s).");
+            catch (Exception ex)
+            {
+                Log.Warn($"Fiches de personnages illisibles dans la base : {ex.Message}");
+            }
         }
+        return list;
     }
 
     /// <summary>
@@ -82,9 +70,7 @@ public sealed class CharacterSheets
     public List<CharacterSheet> Select(IEnumerable<string> speakerNames, string message,
         IEnumerable<string> presentNames, IEnumerable<string> recentText)
     {
-        ReloadIfChanged();
-        List<CharacterSheet> sheets;
-        lock (_sync) sheets = _sheets.ToList();
+        var sheets = Charger();
         if (sheets.Count == 0) return new();
 
         var chosen = new List<CharacterSheet>();
@@ -112,9 +98,7 @@ public sealed class CharacterSheets
 
     public bool HasSheetFor(IEnumerable<string> avatarNames)
     {
-        ReloadIfChanged();
-        List<CharacterSheet> sheets;
-        lock (_sync) sheets = _sheets.ToList();
+        var sheets = Charger();
         var names = avatarNames.Where(n => !string.IsNullOrWhiteSpace(n)).ToList();
         return sheets.Any(s => names.Any(n => Matches(s, n)));
     }

@@ -98,6 +98,11 @@ public sealed class ConversationManager
 
             Log.Chat($"[{(msg.Channel == Channel.Im ? "IM" : "local")}] {msg.FromName} : {msg.Text}");
 
+            // Archive : tout message vu (local ou IM), qu'il reçoive une réponse ou non. Les commandes « ! » et les objets ne comptent pas.
+            if (_memory is not null && !msg.FromOwnerObject && !msg.Text.StartsWith('!') && msg.FromName != _cfg.DisplayName)
+                _memory.JournaliserMessage(msg.FromId.ToString(), msg.FromName, false,
+                    msg.Channel == Channel.Im ? "IM" : "local", msg.Text);
+
             // Commandes « ! » : uniquement du propriétaire (avatar ou objet lui appartenant).
             if (msg.Text.StartsWith('!'))
             {
@@ -149,7 +154,9 @@ public sealed class ConversationManager
 
         // Il faut que le message contienne son prénom ou un surnom (mot entier, casse ignorée),
         // en chat local comme en IM. Sans prénom : silence. Une conversation en cours ne suffit plus.
-        if (!_cfg.CallNames.Any(n => TextTools.MentionsName(msg.Text, n))) return false;
+        // Exception : en IM, le propriétaire n'a pas besoin de dire un nom (FromOwner = son identifiant, IM seulement).
+        var proprietaireIm = msg.Channel == Channel.Im && msg.FromOwner;
+        if (!proprietaireIm && !_cfg.CallNames.Any(n => TextTools.MentionsName(msg.Text, n))) return false;
 
         // File d'attente pleine (le propriétaire passe toujours).
         if (!msg.FromOwner && Volatile.Read(ref _pending) >= (msg.Channel == Channel.Im ? 4 : 3))
@@ -331,6 +338,14 @@ public sealed class ConversationManager
             Send(session, msg, text);
             if (msg.Channel == Channel.Local && who is not null) _memory?.MarkMetInLocal(who.Id);
 
+            // Journal complet de l'échange dans la base, puis résumé court (avec l'IA qui a répondu : locale si intime).
+            if (who is not null && _memory is not null)
+            {
+                _memory.JournaliserMessage(who.Id, _cfg.DisplayName, true, msg.Channel == Channel.Im ? "IM" : "local", text);
+                var echange = _memory.JournaliserEchange(who.Id, msg.Channel == Channel.Im ? "IM" : "local", msg.Text, text);
+                if (echange is long eid) _ = Task.Run(() => ResumerEchangeAsync(ai, eid, msg.Text, text));
+            }
+
             if (history is not null)
                 lock (history)
                 {
@@ -368,6 +383,24 @@ public sealed class ConversationManager
         if (_lastUnavailableNotice.TryGetValue(msg.FromId, out var t) && DateTime.UtcNow - t < TimeSpan.FromMinutes(10)) return;
         _lastUnavailableNotice[msg.FromId] = DateTime.UtcNow;
         session.SendIm(msg.FromId, _cfg.AiUnavailableMessage, msg.ImSessionId);
+    }
+
+    /// <summary>Résumé de 3 à 4 lignes d'un échange, écrit dans la base. Sans effet si l'IA ne répond pas.</summary>
+    private async Task ResumerEchangeAsync(AiClient ai, long echange, string recu, string repondu)
+    {
+        try
+        {
+            var consigne = "Résume cet échange de chat en 3 à 4 lignes courtes, en français, à la troisième personne. " +
+                           "Garde ce qui compte pour une prochaine conversation. Une ligne par idée, sans numéro, rien d'autre.\n\n" +
+                           $"Elle dit : {recu}\nTu réponds : {repondu}";
+            var reply = await ai.CompleteAsync(new List<ChatMessage> { new("user", consigne) }, 200, _ct);
+            var lignes = reply.Split('\n').Select(l => l.Trim().TrimStart('-', '*', '•', ' ')).Where(l => l.Length > 2).Take(4).ToList();
+            if (lignes.Count > 0) _memory?.SetResumeEchange(echange, string.Join("\n", lignes));
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            Log.Warn($"Résumé d'échange impossible : {ex.Message}");
+        }
     }
 
     private async Task CompactAsync(string id)

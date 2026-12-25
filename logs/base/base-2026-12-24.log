@@ -1,0 +1,9 @@
+﻿2026-12-24 18:05:01 [INFO ] Page admin de la base : http://127.0.0.1:8766/ (ecoute seulement sur cet ordinateur).
+2026-12-24 18:19:35 [INFO ] Page admin de la base : http://127.0.0.1:8766/ (ecoute seulement sur cet ordinateur).
+2026-12-24 18:22:58 [INFO ] Page admin de la base : http://127.0.0.1:8766/ (ecoute seulement sur cet ordinateur).
+2026-12-24 18:23:07 [ERREUR] Page admin : erreur : SqliteException — SQLite Error 1: 'no such table: messages'.
+2026-12-24 18:23:52 [ERREUR] Page admin : erreur : SqliteException — SQLite Error 1: 'no such table: messages'.
+2026-12-24 18:23:57 [ERREUR] Page admin : erreur : SqliteException — SQLite Error 1: 'no such table: messages'.
+2026-12-24 18:36:58 [INFO ] Base : 1 fiche(s) de mémoire importée(s) depuis avatars.json (Motoh). Copie gardée dans base\sauvegardes.
+2026-12-24 18:36:58 [INFO ] Base : persona.txt (Motoh) enregistré comme nouvelle version du rôle.
+2026-12-24 18:36:58 [INFO ] Page admin de la base : http://127.0.0.1:8766/ (ecoute seulement sur cet ordinateur).
