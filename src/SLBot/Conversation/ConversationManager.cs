@@ -228,6 +228,9 @@ public sealed class ConversationManager
                 who.LastSeen = previous?.LastSeen ?? who.LastSeen;
             }
 
+            // Corps : assis sur quoi, et objets/vêtements portés, repérés d'après les noms (avant la construction du contexte).
+            var corps = await ObjetAssis.LignesCorpsAsync(session, _ct);
+
             (List<ChatMessage>, string, LinkedList<ChatMessage>?) Build(bool intime)
             {
                 // Mode intime : consigne allégée (pas de contexte.txt, seulement les fiches de qui parle/est nommé, scène courte).
@@ -248,13 +251,13 @@ public sealed class ConversationManager
                         ? _sheets.Select(speakerNames, msg.Text, Array.Empty<string>(), Array.Empty<string>())
                         : _sheets.Select(speakerNames, msg.Text, _scene.RecentSpeakers(), lines.TakeLast(6).Append(summary));
                     var system = PromptBuilder.BuildSystemPrompt(cfg, msg.Channel, who, msg.FromOwner,
-                        session.RegionAccess, summary, lines, sheets, RecentOpenings());
+                        session.RegionAccess, summary, lines, sheets, RecentOpenings(), corps);
                     // Si tout ne tient pas dans la mémoire de travail, on retire les lignes les plus anciennes.
                     while (lines.Count > 0 && EstimateTokens(system) + EstimateTokens(userLine) + maxChars / 2 > cfg.AiContextTokens * 0.9)
                     {
                         lines.RemoveAt(0);
                         system = PromptBuilder.BuildSystemPrompt(cfg, msg.Channel, who, msg.FromOwner,
-                            session.RegionAccess, summary, lines, sheets, RecentOpenings());
+                            session.RegionAccess, summary, lines, sheets, RecentOpenings(), corps);
                         WarnContextOnce();
                     }
                     messages = new List<ChatMessage> { new("system", system), new("user", userLine) };
@@ -267,7 +270,7 @@ public sealed class ConversationManager
                     var sheets = _sheets.Select(speakerNames, msg.Text, Array.Empty<string>(),
                         intime ? Array.Empty<string>() : past.TakeLast(4).Select(m => m.Content));
                     var system = PromptBuilder.BuildSystemPrompt(cfg, msg.Channel, who, msg.FromOwner,
-                        session.RegionAccess, "", Array.Empty<string>(), sheets, RecentOpenings());
+                        session.RegionAccess, "", Array.Empty<string>(), sheets, RecentOpenings(), corps);
                     messages = new List<ChatMessage> { new("system", system) };
                     while (past.Count >= 2 && EstimateTokens(system) + past.Sum(m => EstimateTokens(m.Content)) + maxChars / 2 > cfg.AiContextTokens * 0.9)
                     {

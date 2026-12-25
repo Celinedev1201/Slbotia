@@ -15,7 +15,8 @@ public static partial class PromptBuilder
 {
     public static string BuildSystemPrompt(BotConfig cfg, Channel channel, AvatarRecord? who, bool isOwner,
         SimAccess regionAccess, string sceneSummary, IReadOnlyList<string> sceneLines,
-        IReadOnlyList<CharacterSheet>? sheets = null, IReadOnlyList<string>? recentOpenings = null)
+        IReadOnlyList<CharacterSheet>? sheets = null, IReadOnlyList<string>? recentOpenings = null,
+        IReadOnlyList<string>? corps = null)
     {
         var sb = new StringBuilder();
         // Persona : rôle actif de la base (versionné) ; à défaut, persona.txt.
@@ -148,6 +149,15 @@ public static partial class PromptBuilder
         {
             sb.AppendLine();
             sb.AppendLine(music);
+        }
+
+        // Sur quoi il est assis et ce qu'il porte, repérés d'après les noms (sans IA).
+        if (corps is { Count: > 0 })
+        {
+            sb.AppendLine();
+            sb.AppendLine("=== Ce que tu fais et portes (repéré d'après les noms, à utiliser pour le RP) ===");
+            foreach (var l in corps) sb.AppendLine(l);
+            sb.AppendLine("- Ne décris que ce qui est ici. Si un nom n'est pas reconnu, ne devine pas.");
         }
 
         if (recentOpenings is { Count: > 0 })
