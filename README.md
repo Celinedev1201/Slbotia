@@ -51,7 +51,7 @@ Une fois l'installation finie, n'ouvre plus ce dossier avec un agent en ligne : 
 1. Vérifie le SDK : `dotnet --list-sdks`. S'il n'y a pas de ligne commençant par `10.`, lance `winget install Microsoft.DotNet.SDK.10`, puis ouvre un nouveau terminal.
 2. Télécharge <https://github.com/Celinedev1201/Slbotia/archive/refs/heads/main.zip> et extrais-le. `Tout-lancer.bat` doit se trouver dans le dossier choisi.
 3. Dans ce dossier, compile : `dotnet publish src\SLBot\SLBot.csproj -c Release -o app`. Résultat attendu : aucune erreur. Des avertissements sont normaux.
-4. Seulement si la personne veut une IA locale : installe Ollama depuis <https://ollama.com/download/windows>, puis `ollama pull gemma4:e4b-it-qat`. Préviens que le modèle pèse environ 6 Go.
+4. Seulement si la personne veut une IA locale : installe Ollama depuis <https://ollama.com/download/windows>, puis `ollama pull huihui_ai/gemma-4-abliterated:e4b`. Préviens que le modèle pèse environ 10 Go et qu'il est non censuré.
 5. Arrête-toi là. Demande à la personne de double-cliquer sur `Tout-lancer.bat` et de suivre l'étape 5. Ce programme attend des saisies au clavier : ne le lance pas toi-même.
 
 Interdits : demander, lire ou afficher un mot de passe ou une clé ; ouvrir `bots\bots.toml` ou le dossier `base\` une fois remplis ; modifier le code ; envoyer un fichier en ligne ; désactiver l'antivirus.
@@ -144,7 +144,7 @@ Crée une clé sur <https://aistudio.google.com/apikey> avec **Create API key**.
 **Option C : Ollama, sur ton PC.** Aucune clé, et les messages ne partent pas vers une IA en ligne. Il faut un PC puissant.
 
 1. Installe Ollama : <https://ollama.com/download/windows>.
-2. Ouvre le menu Démarrer, tape `cmd`, valide, puis colle : `ollama pull gemma4:e4b-it-qat` (environ 6 Go).
+2. Ouvre le menu Démarrer, tape `cmd`, valide, puis colle : `ollama pull huihui_ai/gemma-4-abliterated:e4b` (environ 10 Go, modèle non censuré).
 
 **Mettre ou changer une clé plus tard :** ferme la fenêtre noire, ouvre `bots\bots.toml` avec le Bloc-notes, écris la clé, enregistre, puis relance `Tout-lancer.bat`.
 La clé est alors rangée, chiffrée, dans la base. Tu peux ensuite l'effacer de `bots.toml`, mais garde ce fichier.
@@ -153,7 +153,7 @@ La clé est alors rangée, chiffrée, dans la base. Tu peux ensuite l'effacer de
 
 1. Connecte le bot au moins une fois (étape 6). Page **Base des bots** : recharge-la avec F5, choisis ton bot dans le menu **Bot** en haut, puis l'onglet **Rôles**.
 2. Remplis **Nom**, puis tout en bas **Persona** (obligatoire) : qui est le bot et comment il parle, en quelques phrases. Les autres cases sont facultatives. Clique sur **Créer et activer**.
-3. Page **Bots SL**, colonne **IA** : choisis ton IA dans le menu et clique sur **Changer**. Pour l'option C, prends « E4B normal (local, Ollama) ».
+3. Page **Bots SL**, colonne **IA** : choisis ton IA dans le menu et clique sur **Changer**. Pour l'option C, prends « E4B adulte (local, Ollama, non censuré) ».
 4. Clique sur **IA : non (activer)**. Le bouton affiche ensuite « IA : oui (désactiver) ».
 5. Déconnecte puis reconnecte le bot. Envoie-lui un message privé : il répond.
 
