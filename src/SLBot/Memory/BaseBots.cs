@@ -481,7 +481,7 @@ CREATE TABLE IF NOT EXISTS migrations (
     /// Démarre une session. Renvoie le texte « réveil » si le bot était arrêté avant (une seule fois, au premier prompt).
     /// Arrêt propre : stopped_at. Coupure nette : on prend le dernier battement (toutes les 60 s).
     /// </summary>
-    public static string DemarrerSession(SqliteConnection db, long bot)
+    public static string DemarrerSession(SqliteConnection db, long bot, string nomProprietaire)
     {
         var reveil = "";
         var maintenant = DateTime.UtcNow;
@@ -491,7 +491,7 @@ CREATE TABLE IF NOT EXISTS migrations (
             if (r.Read())
             {
                 var arret = !r.IsDBNull(0) ? Lire(r.GetString(0)) : Lire(r.GetString(1));
-                reveil = TexteReveil(maintenant - arret);
+                reveil = TexteReveil(maintenant - arret, nomProprietaire);
             }
         }
         using var ins = Cmd(db, "INSERT INTO sessions_bot(bot_id, started_at, last_heartbeat_at) VALUES(@b, @s, @s)",
@@ -514,8 +514,8 @@ CREATE TABLE IF NOT EXISTS migrations (
         c.ExecuteNonQuery();
     }
 
-    public static string TexteReveil(TimeSpan absence) =>
-        $"Tu viens de te réveiller : tu étais hors ligne depuis {Duree(absence)}. Ne le raconte que si la conversation s'y prête. Tu ne réagis pas à ça toi-même : tu attends qu'on te parle.";
+    public static string TexteReveil(TimeSpan absence, string nomProprietaire) =>
+        $"Tu viens de te réveiller : tu étais hors ligne depuis {Duree(absence)}. Ne le raconte que si la conversation s'y prête. Tu ne réagis pas à ça toi-même : tu attends {(nomProprietaire.Length == 0 ? "qu'on" : $"que {nomProprietaire}")} te parle.";
 
     /// <summary>Repères : heure de Paris, moment de la journée, et temps depuis le dernier échange avec cette personne.</summary>
     public static string Reperes(DateTime? dernierEchangeUtc)

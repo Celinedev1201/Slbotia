@@ -25,11 +25,17 @@ function Lire-VersionEnLigne([int]$Delai) {
     return $t
 }
 
+# Vrai seulement si la version en ligne est plus recente que celle installee.
+function Est-PlusRecente([string]$EnLigne) {
+    if ($actuelle -notmatch '^\d+(\.\d+){1,3}$') { return $true }
+    return ([version]$EnLigne -gt [version]$actuelle)
+}
+
 # Simple avis au lancement : jamais bloquant, jamais d'erreur affichee.
 if ($Verifier) {
     try {
         $v = Lire-VersionEnLigne 5
-        if ($v -ne $actuelle) {
+        if (Est-PlusRecente $v) {
             Write-Host ''
             Write-Host "*** Une mise a jour existe : version $v (tu as la $actuelle). ***"
             Write-Host '*** Pour l installer : ferme cette fenetre, puis double-clique sur Mettre-a-jour.bat ***'
@@ -58,7 +64,7 @@ try {
 
     Write-Host 'Recherche d une mise a jour...'
     $nouvelle = Lire-VersionEnLigne 30
-    if ($nouvelle -eq $actuelle) {
+    if (-not (Est-PlusRecente $nouvelle)) {
         Write-Host "Tu as deja la derniere version ($actuelle). Rien a faire."
         exit 0
     }

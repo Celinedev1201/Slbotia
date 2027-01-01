@@ -20,6 +20,11 @@ public sealed record BotConfig
     public required string StartLocation { get; init; }
     public required bool MinorCharacter { get; init; }
 
+    /// <summary>Nom du propriétaire, tel que le bot doit l'écrire (base, réglage commun). Vide = non précisé.</summary>
+    public string OwnerDisplayName { get; init; } = "";
+    /// <summary>Déformations de ce nom à ne jamais écrire (base, séparées par des virgules).</summary>
+    public IReadOnlyList<string> OwnerNameMistakes { get; init; } = [];
+
     /// <summary>Oreille musicale de ce bot (null si elle n'est pas créée pour lui).</summary>
     public MusicListener? Music { get; set; }
 
@@ -164,6 +169,9 @@ public sealed record BotConfig
             Owner = owner,
             StartLocation = Str(c, "bot.lieu_de_depart", "last").Trim(),
             MinorCharacter = Bool(c, "bot.personnage_mineur", false),
+            OwnerDisplayName = Str(botsToml, "proprietaire_nom_affiche", "").Trim(),
+            OwnerNameMistakes = Str(botsToml, "proprietaire_nom_a_eviter", "")
+                .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries),
 
             LoginFirstName = first,
             LoginLastName = last,

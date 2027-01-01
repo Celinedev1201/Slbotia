@@ -646,7 +646,16 @@ public sealed class ConversationManager
 
     /// <summary>Consigne de rédaction des résumés : « je » pour le bot, nom affiché pour la personne.</summary>
     private string RegleRedaction() =>
-        $"Tu es {_cfg.DisplayName}. Écris « je » pour toi, et le nom affiché pour la personne. Jamais « l'interlocuteur », jamais une description de son apparence (regard, allure). Recopie les noms exactement comme ils te sont donnés, sans les abréger ni les déformer.";
+        $"Tu es {_cfg.DisplayName}. Écris « je » pour toi, et le nom affiché pour la personne. Jamais « l'interlocuteur », jamais une description de son apparence (regard, allure). " + RegleNomProprietaire(_cfg);
+
+    /// <summary>Orthographe du nom du propriétaire, lue dans la base. Sans nom réglé : consigne générale.</summary>
+    public static string RegleNomProprietaire(BotConfig cfg)
+    {
+        if (cfg.OwnerDisplayName.Length == 0)
+            return "Recopie les noms exactement comme ils te sont donnés, sans les abréger ni les déformer.";
+        var jamais = cfg.OwnerNameMistakes.Count == 0 ? "" : ", jamais " + string.Join(" ni ", cfg.OwnerNameMistakes.Select(n => $"« {n} »"));
+        return $"Le nom de ta propriétaire est {cfg.OwnerDisplayName} : écris toujours « {cfg.OwnerDisplayName} »{jamais}.";
+    }
 
     /// <summary>Résumé d'un mode (family ou intime), réécrit après chaque échange de ce mode. Jamais écrit dans le général.</summary>
     private async Task MettreAJourResumeModeAsync(AiClient ai, string avatarId, string recu, string repondu, string mode)
@@ -763,7 +772,7 @@ public sealed class ConversationManager
         try
         {
             using var db = BaseBots.Ouvrir(BaseBots.Chemin(_cfg.Folder));
-            return BaseBots.DemarrerSession(db, BaseBots.IdBot(db, BaseBots.NomBot(_cfg.Folder)));
+            return BaseBots.DemarrerSession(db, BaseBots.IdBot(db, BaseBots.NomBot(_cfg.Folder)), _cfg.OwnerDisplayName);
         }
         catch (Exception ex)
         {
@@ -854,6 +863,12 @@ public sealed class ConversationManager
         }
     }
 
+    /// <summary>Intime : le propriétaire seul. Toute autre personne est en Family ou en Normal, quel que soit le mode en cours.</summary>
+    public static string ModePour(bool proprietaire, string modeCourant, bool intimeDisponible, string lien, string impose) =>
+        proprietaire
+            ? (modeCourant == BaseBots.ModeIntime && !intimeDisponible ? BaseBots.ModeNormal : modeCourant)
+            : lien == "famille" || impose == BaseBots.ModeFamily ? BaseBots.ModeFamily : BaseBots.ModeNormal;
+
     /// <summary>
     /// Mode, lien et perspective pour une réponse. Le propriétaire suit le mode courant (intime possible).
     /// Les autres : Family si la personne est de la famille ou si son mode est imposé, sinon Normal.
@@ -867,9 +882,7 @@ public sealed class ConversationManager
             var lien = "autre";
             var impose = "";
             if (!msg.FromOwner) (lien, impose) = BaseBots.LienPersonne(db, bot, msg.FromId.ToString());
-            var mode = msg.FromOwner
-                ? (_mode == BaseBots.ModeIntime && _cfg.IntimateAi is null ? BaseBots.ModeNormal : _mode)
-                : lien == "famille" || impose == BaseBots.ModeFamily ? BaseBots.ModeFamily : BaseBots.ModeNormal;
+            var mode = ModePour(msg.FromOwner, _mode, _cfg.IntimateAi is not null, lien, impose);
             // Profil du mode : Normal et Family viennent du rôle ; Intime vient de la fiche du propriétaire uniquement.
             var role = BaseBots.RoleActif(_cfg.Folder);
             var perspective = mode == BaseBots.ModeIntime

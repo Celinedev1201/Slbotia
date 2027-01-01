@@ -19,18 +19,8 @@ namespace SLBot.Sl;
 /// </summary>
 public static class Posture
 {
-    private static readonly string[] ForbiddenNames = { "child", "Kid" };
-
-    /// <summary>
-    /// Vrai pour tout bot, sauf un personnage enfant (réglage ou nom qui l'indique).
-    /// </summary>
-    public static bool IsAllowed(BotConfig cfg)
-    {
-        if (cfg.MinorCharacter) return false;
-        var folder = Path.GetFileName(Path.GetFullPath(cfg.Folder).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
-        var names = $"{folder} {cfg.DisplayName} {cfg.LoginFirstName} {cfg.LoginLastName}".ToLowerInvariant();
-        return !ForbiddenNames.Any(names.Contains);
-    }
+    /// <summary>Tous les bots, sauf un personnage enfant (réglage personnage_mineur). Le nom du bot ne compte jamais.</summary>
+    public static bool IsAllowed(BotConfig cfg) => !cfg.MinorCharacter;
 
     // Animations lancées (poses d'objet, !anim), pour pouvoir les arrêter (!debout, !poseobjet stop).
     private static readonly HashSet<UUID> Playing = new();

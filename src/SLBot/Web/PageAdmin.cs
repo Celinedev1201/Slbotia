@@ -432,6 +432,8 @@ function champsDeclencheurs(noms) {
 }
 const LIBELLES = {
   'proprietaire': 'Identifiant propriétaire (non modifiable ici)',
+  'proprietaire_nom_affiche': 'Ton nom, tel que les bots doivent l’écrire',
+  'proprietaire_nom_a_eviter': 'Déformations de ton nom à éviter (séparées par des virgules)',
   'ia.service': 'Fournisseur d’IA choisi',
   'ia.modele': 'Modèle choisi',
   'ia.temperature': 'Température',

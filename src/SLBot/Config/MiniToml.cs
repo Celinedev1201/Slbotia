@@ -109,6 +109,13 @@ public static class MiniToml
             if (c == '\\' && i + 1 < v.Length)
             {
                 var n = v[++i];
+                // Accents écrits \u00E9 (les réglages de la base sont en JSON).
+                if (n == 'u' && i + 4 < v.Length && ushort.TryParse(v.AsSpan(i + 1, 4), NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out var code))
+                {
+                    sb.Append((char)code);
+                    i += 4;
+                    continue;
+                }
                 sb.Append(n switch { 'n' => '\n', 't' => '\t', '"' => '"', '\\' => '\\', _ => n });
                 continue;
             }

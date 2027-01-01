@@ -5,6 +5,9 @@
 # Seul ce compte peut donner des ordres aux bots.
 proprietaire = ""
 
+# Ton nom, tel que les bots doivent l'écrire (facultatif).
+proprietaire_nom_affiche = ""
+
 # Clé de l'IA en ligne (facultatif). Une seule suffit, selon le service choisi.
 [cles]
 gemini = ""

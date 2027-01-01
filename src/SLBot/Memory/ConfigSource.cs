@@ -124,8 +124,8 @@ public static class ConfigSource
     }
 
     /// <summary>
-    /// Reprend dans la base le propriétaire et les clés d'IA écrits dans bots.toml, à chaque lancement du panneau.
-    /// Une ligne vide ne change rien. Renvoie les noms repris, jamais les valeurs.
+    /// Reprend dans la base le propriétaire, son nom et les clés d'IA écrits dans bots.toml, au lancement du panneau.
+    /// Une ligne vide ne change rien, et une ligne déjà reprise n'écrase pas une valeur changée depuis dans l'administration. Renvoie les noms repris, jamais les valeurs.
     /// </summary>
     public static List<string> ReprendreFichier(string dossierBots)
     {
@@ -136,7 +136,10 @@ public static class ConfigSource
         {
             var texte = valeur?.ToString()?.Trim() ?? "";
             if (texte.Length == 0) continue;
-            if (cle == "proprietaire") EcrireReglage("commun", cle, Json(texte));
+            // Empreinte de la dernière valeur reprise : on n'agit que si la ligne du fichier a changé.
+            var empreinte = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(texte)));
+            if (Empreinte(cle) == empreinte) continue;
+            if (cle is "proprietaire" or "proprietaire_nom_affiche" or "proprietaire_nom_a_eviter") EcrireReglage("commun", cle, Json(texte));
             else if (cle.StartsWith("cles.", StringComparison.Ordinal))
             {
                 using var db = Ouvrir();
@@ -146,9 +149,24 @@ public static class ConfigSource
                 s.ExecuteNonQuery();
             }
             else continue;
+            NoterEmpreinte(cle, empreinte);
             repris.Add(cle);
         }
         return repris;
+    }
+
+    private static string? Empreinte(string cle)
+    {
+        using var db = Ouvrir();
+        using var c = BaseBots.Cmd(db, "SELECT fait_le FROM migrations WHERE cle = @c", ("@c", "bots.toml:" + cle));
+        return c.ExecuteScalar() as string;
+    }
+
+    private static void NoterEmpreinte(string cle, string empreinte)
+    {
+        using var db = Ouvrir();
+        using var c = BaseBots.Cmd(db, "INSERT OR REPLACE INTO migrations(cle, fait_le) VALUES(@c, @e)", ("@c", "bots.toml:" + cle), ("@e", empreinte));
+        c.ExecuteNonQuery();
     }
 
     /// <summary>Secret déchiffré (clé IA) pour un test de connexion. Null si absent ou coffre fermé.</summary>
