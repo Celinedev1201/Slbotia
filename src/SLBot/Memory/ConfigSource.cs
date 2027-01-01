@@ -16,8 +16,22 @@ public static class ConfigSource
     private static Coffre? _coffre;
     private static string? _fichierBase;
 
-    /// <summary>Mot de passe maître de la session du panneau, transmis à chaque bot lancé.</summary>
-    public static string? MotDePasseSession { get; private set; }
+    private static DateTime? _saisiLe; // moment où le mot de passe maître a été tapé ; null si ouvert par « Ne plus demander sur ce PC »
+
+    /// <summary>Ce qui ouvre le coffre dans cette session (mot de passe, ou clé si ce PC était déverrouillé). Jamais affiché ni journalisé.</summary>
+    public static string? SecretSession { get; private set; }
+
+    /// <summary>Première ligne envoyée aux programmes lancés par le panneau. Null si le coffre est fermé.</summary>
+    public static string? LigneSession => SecretSession is null ? null : (_saisiLe is null ? PrefixeCle : PrefixeMotDePasse) + SecretSession;
+
+    private const string PrefixeMotDePasse = "motdepasse:", PrefixeCle = "cle:";
+
+    /// <summary>Ouvre le coffre avec la ligne reçue du panneau. Faux si ce n'est pas une telle ligne, ou si elle n'ouvre pas la base.</summary>
+    public static bool DeverrouillerAvecLigne(string dossier, string ligne)
+    {
+        if (ligne.StartsWith(PrefixeMotDePasse, StringComparison.Ordinal)) return Deverrouiller(dossier, ligne[PrefixeMotDePasse.Length..]);
+        return ligne.StartsWith(PrefixeCle, StringComparison.Ordinal) && OuvrirAvecCle(dossier, _ => Convert.FromBase64String(ligne[PrefixeCle.Length..]));
+    }
 
     /// <summary>Remarques à journaliser une fois le journal prêt.</summary>
     public static readonly List<string> Remarques = new();
@@ -42,7 +56,8 @@ public static class ConfigSource
             _coffre = Coffre.Deverrouiller(db, motDePasse);
             _fichierBase = fichier;
             CorrigerTypesLocaux(db);
-            MotDePasseSession = motDePasse;
+            SecretSession = motDePasse;
+            _saisiLe = DateTime.UtcNow;
             return true;
         }
         catch (Exception ex) when (ex is ArgumentException or UnauthorizedAccessException or IOException or SqliteException)
@@ -50,6 +65,57 @@ public static class ConfigSource
             Remarque($"Coffre non déverrouillé ({ex.Message}) : configuration lue depuis les fichiers .toml.");
             return false;
         }
+    }
+
+    /// <summary>Ouvre le coffre d'une base existante avec sa clé. « trouver » reçoit le sel du coffre et rend la clé, ou null.</summary>
+    private static bool OuvrirAvecCle(string dossier, Func<byte[], byte[]?> trouver)
+    {
+        var fichier = Path.Combine(RacineDe(dossier), "base", "slbot.db");
+        if (!File.Exists(fichier)) return false;
+        try
+        {
+            using var db = BaseBots.Ouvrir(fichier);
+            BaseBots.Structure(db);
+            ConfigBase.Structure(db);
+            if (Coffre.Sel(db) is not { } sel || trouver(sel) is not { } cle || Coffre.OuvrirAvecCle(db, cle) is not { } coffre) return false;
+            _coffre = coffre;
+            _fichierBase = fichier;
+            CorrigerTypesLocaux(db);
+            SecretSession = Convert.ToBase64String(cle);
+            _saisiLe = null;
+            return true;
+        }
+        catch (Exception ex) when (ex is FormatException or UnauthorizedAccessException or IOException or SqliteException)
+        {
+            Remarque($"Coffre non déverrouillé ({ex.Message}).");
+            return false;
+        }
+    }
+
+    // ---------- « Ne plus demander sur ce PC » ----------
+
+    /// <summary>État pour la page admin : option choisie, date de fin, et si elle peut être activée maintenant (mot de passe tapé dans cette session).</summary>
+    public static (bool Actif, DateTime? Expire, bool Activable) EtatPC()
+    {
+        if (!Active) return (false, null, false);
+        using var db = Ouvrir();
+        var etat = Coffre.Sel(db) is { } sel ? DeverrouillagePC.Lire(sel, DateTime.UtcNow) : null;
+        return (etat?.Cle is not null, etat?.Expire, DeverrouillagePC.Disponible && _saisiLe is { } s && s.AddDays(DeverrouillagePC.Jours) > DateTime.UtcNow);
+    }
+
+    /// <summary>Garde le déverrouillage sur ce PC. Refusé si le mot de passe maître n'a pas été tapé dans cette session.</summary>
+    public static bool GarderSurCePC()
+    {
+        if (!EtatPC().Activable) return false;
+        using var db = Ouvrir();
+        DeverrouillagePC.Enregistrer(Coffre.Sel(db)!, _coffre!.Cle, _saisiLe!.Value);
+        return true;
+    }
+
+    /// <summary>Efface le déverrouillage gardé sur ce PC pour cette base, même si le coffre est fermé.</summary>
+    public static void OublierCePC(SqliteConnection db)
+    {
+        if (Coffre.Sel(db) is { } sel) DeverrouillagePC.Oublier(sel);
     }
 
     /// <summary>Racine du projet, où se trouve base\slbot.db. « dossier » : le dossier bots, ou le dossier d'un bot.</summary>
@@ -68,11 +134,29 @@ public static class ConfigSource
     /// <summary>Demande le mot de passe maître jusqu'à 3 fois (saisie masquée). Vide = passer.</summary>
     public static bool DemanderEtDeverrouiller(string dossier, string invite)
     {
+        var (choisi, expire) = (false, (DateTime?)null);
+        if (OuvrirAvecCle(dossier, sel =>
+            {
+                var etat = DeverrouillagePC.Lire(sel, DateTime.UtcNow);
+                (choisi, expire) = (etat.Existe, etat.Expire);
+                return etat.Cle;
+            }))
+        {
+            Console.WriteLine($"Base déverrouillée par ton compte Windows sur ce PC, jusqu'au {expire!.Value.ToLocalTime():dd/MM/yyyy}.");
+            return true;
+        }
+        if (choisi) Console.WriteLine($"Les {DeverrouillagePC.Jours} jours sont passés : tape ton mot de passe maître une fois.");
         for (var essai = 1; essai <= 3; essai++)
         {
             var motDePasse = ConfigBase.DemanderMotDePasse(invite);
             if (motDePasse.Length == 0) return false;
-            if (Deverrouiller(dossier, motDePasse)) return true;
+            if (Deverrouiller(dossier, motDePasse))
+            {
+                try { if (choisi) GarderSurCePC(); } // option déjà choisie : repart pour 30 jours
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.Cryptography.CryptographicException)
+                { Console.WriteLine($"« Ne plus demander sur ce PC » n'a pas pu être renouvelé : {ex.Message}"); }
+                return true;
+            }
             Console.WriteLine($"Mot de passe incorrect, ou base illisible (essai {essai} sur 3). Détail dans le journal.");
         }
         return false;

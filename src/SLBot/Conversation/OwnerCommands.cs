@@ -53,7 +53,7 @@ public sealed class OwnerCommands
         {
             case "!aide":
                 Reply("Commandes : !statut, !silence, !parle, !dis <texte>, !fiche <nom>, " +
-                      "!oublie <nom>, !note <nom> = <info>, !surnom <nom> = <surnom>, !calme, !intime, !family, !mode normal|family|intime, !normal, !pause, !tourne gauche|droite" +
+                      "!oublie <nom>, !note <nom> = <info>, !surnom <nom> = <surnom>, !intime, !family, !mode normal|family|intime, !normal, !pause, !tourne gauche|droite" +
                       (Posture.IsAllowed(_cfg) ? ", !assis [uuid de l'objet], !debout, " +
                                                  "!poseobjet liste|<n>|stop" : "") +
                       (_cfg.Music is not null ? ", !musique [flux|cable|sortie|off]" : "") +
@@ -107,22 +107,38 @@ public sealed class OwnerCommands
                 break;
 
             case "!tenue" when arg.Length == 0:
-                Reply("Utilisation : !tenue <dossier de tenue>, par exemple !tenue My Outfits/Soiree.");
+            case "!ajoute" when arg.Length == 0:
+                Reply($"Utilisation : {cmd} <dossier de tenue>, par exemple {cmd} My Outfits/Soiree.");
                 break;
 
             case "!tenue":
-                if (!Inventaire.IsAllowed(_cfg)) { Reply("Commande indisponible pour un personnage mineur."); break; }
-                Reply(await Inventaire.ActionAsync(session, "tenue", arg, true, ct));
-                break;
-
-            case "!ajoute" when arg.Length == 0:
-                Reply("Utilisation : !ajoute <dossier de tenue>, par exemple !ajoute My Outfits/Soiree.");
-                break;
-
             case "!ajoute":
+            {
+                // Forme du HUD : !tenue @<canal> <dossier>. Le bot répond sur ce canal dès réception, puis à la fin :
+                // « [tenue]|debut|dossier », « [tenue]|occupe|dossier en cours », « [tenue]|fin|résultat ».
                 if (!Inventaire.IsAllowed(_cfg)) { Reply("Commande indisponible pour un personnage mineur."); break; }
-                Reply(await Inventaire.ActionAsync(session, "ajouter", arg, true, ct));
+                var canalFin = 0;
+                if (arg.StartsWith('@'))
+                {
+                    var m = arg[1..].Split(' ', 2, StringSplitOptions.RemoveEmptyEntries);
+                    if (m.Length < 2 || !int.TryParse(m[0], out canalFin) || canalFin == 0)
+                    { Reply($"Utilisation : {cmd} @<canal> <dossier de tenue> (canal non nul)."); break; }
+                    arg = m[1].Trim();
+                }
+                var prise = false;
+                void Dire(string etat, string texte)
+                {
+                    if (canalFin != 0) session.SayOnChannel(canalFin, $"[tenue]|{etat}|" + TextTools.Shorten(texte.Replace('|', '/'), 400));
+                }
+                var resultat = await Inventaire.ActionAsync(session, cmd == "!tenue" ? "tenue" : "ajouter", arg, true, ct, ok =>
+                {
+                    prise = ok;
+                    Dire(ok ? "debut" : "occupe", ok ? arg : Inventaire.EnCours);
+                });
+                if (prise) Dire("fin", resultat);
+                Reply(resultat);
                 break;
+            }
 
             case "!inv":
             case "!attache":
@@ -258,7 +274,7 @@ public sealed class OwnerCommands
             case "!statut":
                 Reply($"{_cfg.DisplayName} — région {session.RegionName} ({session.RegionAccessLabel}), " +
                       $"IA : {(!_cfg.AiEnabled ? "désactivée dans la config" : _conv.Silenced ? "en silence" : "active")}, " +
-                      $"mode : {(_conv.IsIntime() ? $"intime ({_cfg.IntimateAi!.AiModel})" : _conv.IsCalme ? $"calme (local, {_cfg.CalmAi!.AiModel})" : $"normal ({_cfg.AiModel})")}, " +
+                      $"mode : {(_conv.IsIntime() ? $"intime ({_cfg.IntimateAi!.AiModel})" : $"normal ({_cfg.AiModel})")}, " +
                       $"demandes en cours : {_conv.PendingRequests}.");
                 break;
 
@@ -315,22 +331,15 @@ public sealed class OwnerCommands
                     break;
                 }
 
-            case "!calme":
-                if (!_conv.CalmeAvailable) { Reply("Mode calme indisponible : ajoute une section [calme] avec « modele » dans config.toml."); break; }
-                _conv.SetIntime(false); // sinon l'intime (prioritaire) reste actif et Gemma e4b se recharge
-                _conv.SetCalme(true);
-                Reply($"Mode calme : IA locale {_cfg.CalmAi!.AiModel}. Pas de bascule automatique : « !intime » pour l'intime, « !normal » pour revenir.");
-                break;
-
             case "!normal":
                 _conv.SetMode("normal");
-                _conv.SetCalme(false);
                 Reply("Mode normal.");
                 break;
 
             case "!dis":
                 if (arg.Length == 0) { Reply("Utilisation : !dis <texte>"); break; }
                 session.SayLocal(arg);
+                SLBot.Memory.JournalRp.Ecrire(_cfg.Folder, _cfg.DisplayName, arg);
                 break;
 
             case "!im":
@@ -396,7 +405,7 @@ public sealed class OwnerCommands
                 if (r is null) { Reply(error); break; }
                 var value = arg[(eq + 1)..].Trim();
                 if (cmd == "!note") _memory!.AddNote(r.Id, value, fromOwner: true);
-                else _memory!.SetNickname(r.Id, value);
+                else _memory!.AddNickname(r.Id, value);
                 Reply($"C'est noté pour {r.BestName}.");
                 break;
             }

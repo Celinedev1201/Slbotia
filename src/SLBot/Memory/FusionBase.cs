@@ -274,15 +274,15 @@ public static class FusionBase
             else if (T(existe[0][0]) == T(rm[2])) r.Doublon("résumés par mode");
             else r.Conflits.Add($"résumé {T(rm[1])} d'une personne : texte différent. Le PC cible garde le sien.");
         }
-        foreach (var ra in Lignes(db, "SELECT personne_id, texte, motif, cree_le FROM src.resumes_archive"))
+        foreach (var ra in Lignes(db, "SELECT personne_id, texte, motif, cree_le, mode FROM src.resumes_archive"))
         {
             var personne = Mappe(personneMap, ra[0]);
             if (personne is null) continue;
-            var dejaLa = Lignes(db, "SELECT COUNT(*) FROM main.resumes_archive WHERE personne_id = @p AND texte = @t AND motif = @m AND cree_le = @c",
-                ("@p", personne.Value), ("@t", T(ra[1])), ("@m", T(ra[2])), ("@c", T(ra[3])));
+            var dejaLa = Lignes(db, "SELECT COUNT(*) FROM main.resumes_archive WHERE personne_id = @p AND texte = @t AND motif = @m AND cree_le = @c AND mode = @mo",
+                ("@p", personne.Value), ("@t", T(ra[1])), ("@m", T(ra[2])), ("@c", T(ra[3])), ("@mo", T(ra[4])));
             if (N(dejaLa[0][0]) > 0) { r.Doublon("résumés archivés"); continue; }
-            Exec(db, "INSERT INTO main.resumes_archive (personne_id, texte, motif, cree_le) VALUES (@p, @t, @m, @c)",
-                ("@p", personne.Value), ("@t", T(ra[1])), ("@m", T(ra[2])), ("@c", T(ra[3])));
+            Exec(db, "INSERT INTO main.resumes_archive (personne_id, texte, motif, cree_le, mode) VALUES (@p, @t, @m, @c, @mo)",
+                ("@p", personne.Value), ("@t", T(ra[1])), ("@m", T(ra[2])), ("@c", T(ra[3])), ("@mo", T(ra[4])));
             r.Ajout("résumés archivés");
         }
 

@@ -26,6 +26,7 @@ internal static class PageHtml
   #menu { position: absolute; display: none; background: #fff; border: 1px solid #bbb; border-radius: 4px; box-shadow: 0 2px 8px rgba(0,0,0,.15); padding: .25rem 0; min-width: 14rem; }
   #menu button { display: block; width: 100%; text-align: left; padding: .35rem .75rem; color: #222; }
   #menu button:hover { background: #eef4fb; text-decoration: none; }
+  #menu button:disabled { color: #aaa; cursor: default; background: none; }
   #menu hr { border: none; border-top: 1px solid #e5e5e5; margin: .25rem 0; }
 </style>
 </head>
@@ -43,6 +44,7 @@ internal static class PageHtml
   const liste = document.getElementById('liste');
   const menu = document.getElementById('menu');
   let courant = '';
+  let tenueEnCours = false;   // vrai pendant un changement de tenue : les deux boutons de tenue sont bloqués
 
   document.getElementById('debout').onclick = () => envoyer('debout', '', false, 'Stand Up');
   document.addEventListener('click', () => { menu.style.display = 'none'; });
@@ -54,6 +56,7 @@ internal static class PageHtml
     const ajouter = (libelle, action, confirmer) => {
       const b = document.createElement('button');
       b.textContent = libelle;
+      if (confirmer && tenueEnCours) { b.disabled = true; b.textContent = libelle + ' (changement en cours)'; }
       b.onclick = (e) => { e.stopPropagation(); menu.style.display = 'none'; envoyer(action, el.chemin, confirmer, libelle, el); };
       menu.appendChild(b);
     };
@@ -79,6 +82,7 @@ internal static class PageHtml
         : 'Ajouter les vêtements de « ' + (el ? el.nom : chemin) + ' » à la tenue actuelle ?';
       if (!confirm(texte)) { etat.textContent = 'Annulé.'; return; }
     }
+    if (avecConfirmation) return changerTenue(action, chemin);
     etat.textContent = 'Envoi…';
     let reponse;
     try {
@@ -94,6 +98,31 @@ internal static class PageHtml
     const donnees = await reponse.json().catch(() => ({ ok: false, message: 'Réponse illisible.' }));
     etat.textContent = donnees.message || ('Erreur ' + reponse.status);
     if (action !== 'debout') charger(courant);
+  }
+
+  // Changement de tenue : retour immédiat, boutons bloqués jusqu'à la fin, puis résultat réel du bot.
+  async function changerTenue(action, chemin) {
+    if (tenueEnCours) { etat.textContent = 'Un changement de tenue est déjà en cours.'; return; }
+    tenueEnCours = true;
+    etat.textContent = 'Commande reçue, changement de tenue en cours…';
+    let message = 'Le bot ne répond pas.';
+    try {
+      const reponse = await fetch('/api/action?t=' + encodeURIComponent(jeton), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: action, chemin: chemin, confirme: true })
+      });
+      const donnees = await reponse.json();
+      message = donnees.message || ('Erreur ' + reponse.status);
+      for (;;) {   // la réponse peut arriver avant la fin : attendre la vraie fin
+        const suivi = await (await fetch('/api/tenue?t=' + encodeURIComponent(jeton))).json();
+        if (!suivi.enCours) { if (message.includes('encore en cours')) message = suivi.dernier; break; }
+        await new Promise((r) => setTimeout(r, 2000));
+      }
+    } catch (e) { /* bot arrêté ou déconnecté : le dernier message reste */ }
+    tenueEnCours = false;
+    await charger(courant);
+    etat.textContent = message;
   }
 
   async function charger(chemin) {

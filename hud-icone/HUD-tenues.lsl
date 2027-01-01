@@ -22,6 +22,49 @@ key cibleKey;
 integer page;
 integer ouvert;         // TRUE quand le menu Tenues est affiché
 
+// Changement de tenue : le bot prévient sur canalFin par « [tenue]|debut|... », « [tenue]|occupe|... » et « [tenue]|fin|... ».
+// Pendant ce temps, « Mettre » et « Ajouter » ne sont plus proposés pour ce bot.
+integer canalFin;
+integer ecouteFin;
+list occupes;           // par bot : clé, heure limite du blocage
+integer ATTENTE_REPONSE = 20;   // secondes laissées au bot pour accuser réception
+integer ATTENTE_FIN = 510;      // durée maximum d'un changement de tenue
+
+liberer(key bot)
+{
+    integer i = llListFindList(occupes, [bot]);
+    if (i >= 0) occupes = llDeleteSubList(occupes, i, i + 1);
+}
+
+bloquer(key bot, integer secondes)
+{
+    liberer(bot);
+    occupes += [bot, llGetUnixTime() + secondes];
+}
+
+integer estOccupe(key bot)
+{
+    integer i = llListFindList(occupes, [bot]);
+    if (i < 0) return FALSE;
+    if (llGetUnixTime() < llList2Integer(occupes, i + 1)) return TRUE;
+    liberer(bot);
+    return FALSE;
+}
+
+// Envoie « !tenue » ou « !ajoute » une seule fois, et bloque les boutons jusqu'à la fin.
+changer(string commande)
+{
+    if (estOccupe(cibleKey))
+    {
+        llOwnerSay("Changement de tenue déjà en cours, attends la fin.");
+        return;
+    }
+    bloquer(cibleKey, ATTENTE_REPONSE);
+    llListenRemove(ecouteFin);
+    ecouteFin = llListen(canalFin, "", NULL_KEY, "");
+    llMessageLinked(LINK_THIS, 10, commande + " @" + (string)canalFin + " " + chemin, cibleKey);
+}
+
 string coupe(string s)
 {
     s = llStringTrim(s, STRING_TRIM);
@@ -82,7 +125,9 @@ montrer()
     affiches = [];
     integer i;
     string lib;
+    integer occupe = estOccupe(cibleKey);
     string texte = "Tenues : " + chemin + "\n";
+    if (occupe) texte = "Changement de tenue en cours...\n" + texte;
     integer lisible = TRUE;
     for (i = debut; i < fin; ++i)
     {
@@ -95,7 +140,7 @@ montrer()
         if (lisible && llStringLength(texte + ligne) <= 480) texte += ligne;
         else lisible = FALSE;
     }
-    if (liens) b += ["Mettre cette tenue", "Ajouter a la tenue"];
+    if (liens && !occupe) b += ["Mettre cette tenue", "Ajouter a la tenue"];
 
     string retour = "Retour";
     if (enRacine()) retour = "Fermer";
@@ -111,6 +156,7 @@ default
     {
         canal = -1 - (integer)llFrand(1000000000.0);
         canalTenues = -1 - (integer)llFrand(1000000000.0);
+        canalFin = -1 - (integer)llFrand(1000000000.0);
     }
 
     changed(integer c)
@@ -141,6 +187,35 @@ default
 
     listen(integer ch, string name, key who, string msg)
     {
+        if (ch == canalFin)
+        {
+            if (llListFindList(occupes, [who]) < 0) return;   // pas un bot à qui une tenue vient d'être demandée
+            list t = llParseString2List(msg, ["|"], []);
+            if (llList2String(t, 0) != "[tenue]") return;
+            string etat = llList2String(t, 1);
+            string info = llList2String(t, 2);
+            if (etat == "debut")
+            {
+                bloquer(who, ATTENTE_FIN);
+                llOwnerSay(name + " : commande reçue, changement de tenue en cours (" + info + ").");
+                return;
+            }
+            if (etat == "occupe")
+            {
+                bloquer(who, ATTENTE_REPONSE);
+                llOwnerSay(name + " : un changement de tenue est déjà en cours (" + info + ").");
+                return;
+            }
+            if (etat == "fin")
+            {
+                liberer(who);
+                if (llGetListLength(occupes) == 0) llListenRemove(ecouteFin);
+                llOwnerSay(name + " : " + info);
+                if (ouvert && who == cibleKey) montrer();
+            }
+            return;
+        }
+
         if (ch == canalTenues)
         {
             llListenRemove(ecouteTenues);
@@ -194,13 +269,13 @@ default
         if (msg == "<<") { if (page > 0) --page; montrer(); return; }
         if (msg == "Mettre cette tenue")
         {
-            llMessageLinked(LINK_THIS, 10, "!tenue " + chemin, cibleKey);
+            changer("!tenue");
             montrer();
             return;
         }
         if (msg == "Ajouter a la tenue")
         {
-            llMessageLinked(LINK_THIS, 10, "!ajoute " + chemin, cibleKey);
+            changer("!ajoute");
             montrer();
             return;
         }

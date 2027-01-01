@@ -149,10 +149,34 @@ public sealed class SlSession : IAsyncDisposable
             return;
         }
 
-        var (user, display, legacy) = await GetNamesAsync(OwnerId, ct);
-        _ownerUserName = user;
-        _ownerLegacyName = legacy;
-        Log.Info($"Propriétaire reconnu : {(display.Length > 0 ? display : user)} ({OwnerId}).");
+        // Nom : celui des réglages de la base, sinon celui de la fiche de cette personne. Second Life ne le donne qu'un peu plus tard.
+        var nom = _cfg.OwnerDisplayName.Length > 0 ? _cfg.OwnerDisplayName
+            : SLBot.Memory.BaseBots.NomAffiche(_cfg.Folder, OwnerId.ToString());
+        Log.Info($"Propriétaire reconnu : {(nom.Length > 0 ? nom : "nom pas encore connu")} ({OwnerId}).");
+        _ = Task.Run(() => LireNomsProprietaireAsync(nom.Length == 0, ct), ct);
+    }
+
+    // Noms du compte du propriétaire (utiles pour reconnaître ses objets) : demandés jusqu'à ce que Second Life réponde.
+    private async Task LireNomsProprietaireAsync(bool journal, CancellationToken ct)
+    {
+        try
+        {
+            for (var essai = 1; essai <= 10; essai++)
+            {
+                var (user, display, legacy) = await GetNamesAsync(OwnerId, ct);
+                if (user.Length + display.Length + legacy.Length > 0)
+                {
+                    _ownerUserName = user;
+                    _ownerLegacyName = legacy;
+                    if (journal) Log.Info($"Nom du propriétaire reçu : {(display.Length > 0 ? display : user)}.");
+                    return;
+                }
+                await Task.Delay(TimeSpan.FromSeconds(6), ct);
+            }
+            Log.Warn("Noms du compte du propriétaire non reçus de Second Life : il reste reconnu par son identifiant.");
+        }
+        catch (OperationCanceledException) { /* déconnexion */ }
+        catch (Exception ex) { Log.Warn($"Noms du propriétaire non lus : {ex.Message}"); }
     }
 
     /// <summary>

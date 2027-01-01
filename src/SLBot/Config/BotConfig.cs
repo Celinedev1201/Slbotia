@@ -95,8 +95,6 @@ public sealed record BotConfig
 
     // [intime] : « second cerveau » local et privé pour les scènes intimes (null = pas de mode intime)
     public BotConfig? IntimateAi { get; init; }
-    // [calme] : IA locale pour le RP tranquille (consigne complète), commande !calme (null = absent)
-    public BotConfig? CalmAi { get; init; }
     public int IntimateAutoMinutes { get; init; }
 
     public string LogFolder => Path.Combine(Folder, "logs");
@@ -226,42 +224,6 @@ public sealed record BotConfig
         };
 
         if (!aiEnabled) return cfg;
-        // Confidentialité : les cerveaux intime et calme tournent sur ce PC, jamais en ligne.
-        (string provider, string url) Local(string section)
-        {
-            var p = Str(c, $"{section}.fournisseur", "ollama").Trim().ToLowerInvariant();
-            var a = Str(c, $"{section}.adresse", "http://localhost:11434").TrimEnd('/');
-            if (p is not ("ollama" or "openai"))
-                throw new ConfigException($"config.toml : [{section}] fournisseur doit valoir \"ollama\" ou \"openai\".");
-            if (!Uri.TryCreate(a, UriKind.Absolute, out var u) || !(u.IsLoopback || u.Host == "localhost"))
-                throw new ConfigException($"config.toml : [{section}] adresse doit être sur ce PC (http://localhost:…), jamais un service en ligne.");
-            return (p, a);
-        }
-
-        if (c.ContainsKey("calme.modele"))
-        {
-            var (calmProvider, calmUrl) = Local("calme");
-            cfg = cfg with
-            {
-                CalmAi = cfg with
-                {
-                    AiProvider = calmProvider,
-                    AiBaseUrl = calmUrl,
-                    AiModel = Str(c, "calme.modele", ""),
-                    AiApiKeyEnvVar = "",
-                    AiTemperature = Num(c, "calme.temperature", cfg.AiTemperature),
-                    AiTimeoutSeconds = (int)Num(c, "calme.delai_max_secondes", 90),
-                    AiDisableThinking = Bool(c, "calme.desactiver_reflexion", IaBool(botsToml, c, "ia.desactiver_reflexion", false)), // [ia] commun par défaut
-                    AiKeepAliveMinutes = (int)Num(c, "calme.garder_en_memoire_minutes", 10),
-                    AiContextTokens = Clamp((int)Num(c, "calme.taille_contexte", 16384), 2048, 131072),
-                    MaxLocalChars = Clamp((int)Num(c, "calme.longueur_max", cfg.MaxLocalChars), 50, 3000),
-                    MaxImChars = Clamp((int)Num(c, "calme.longueur_max", cfg.MaxImChars), 50, 3000),
-                    // rappel_calme.txt (facultatif) : consignes de style ajoutées au rappel, seulement en mode calme.
-                    Reminder = (cfg.Reminder + "\n" + SLBot.Memory.BaseBots.TexteDuBot(folder, "rappel_calme")).Trim(),
-                },
-            };
-        }
-
         // Mode intime : jamais pour un personnage enfant.
         if (cfg.MinorCharacter || !Bool(c, "intime.active", true)) return cfg;
         // Réglages du mode intime : ceux de bots/bots.toml [intime] l'emportent sur ceux du config du bot.

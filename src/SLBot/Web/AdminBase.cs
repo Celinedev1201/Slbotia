@@ -129,6 +129,17 @@ public static class AdminBase
 
             using var db = Ouvrir(fichier);
             Structure(db); // tables manquantes (base plus ancienne) : créées avant chaque demande
+            if (req.HttpMethod == "GET" && chemin == "/api/journal-rp.txt")
+            {
+                // Journal RP d'un jour, tel quel : le fichier texte du jour choisi.
+                var jour = JourDemande(req.QueryString["jour"]);
+                var (dossier, nomBot) = DossierDuBot(db, EntierBot(req.QueryString["bot"]));
+                var lignes = JournalRp.Lignes(dossier, jour);
+                if (lignes.Length == 0) throw new AdminException("Aucune ligne ce jour-là.");
+                rep.AddHeader("Content-Disposition", $"attachment; filename=\"journal-rp-{new string(nomBot.Where(char.IsAsciiLetterOrDigit).ToArray())}-{jour}.txt\"");
+                await Envoyer(rep, 200, "text/plain; charset=utf-8", Encoding.UTF8.GetPreamble().Concat(Encoding.UTF8.GetBytes(string.Join("\r\n", lignes) + "\r\n")).ToArray());
+                return;
+            }
             if (req.HttpMethod == "GET" && chemin == "/api/dialogues.txt")
             {
                 // Dialogues en texte brut : une ligne par message. Une personne (?personne=) ou tout un bot (?bot=).
@@ -143,7 +154,7 @@ public static class AdminBase
                 rep.AddHeader("Content-Disposition", "attachment; filename=\"personne-slbot.json\"");
             await EnvoyerJson(rep, 200, resultat);
         }
-        catch (AdminException ex)
+        catch (Exception ex) when (ex is AdminException or ArgumentException)
         {
             await EnvoyerJson(rep, 400, new JsonObject { ["erreur"] = ex.Message });
         }
@@ -212,6 +223,164 @@ public static class AdminBase
         return c.ExecuteScalar() is long l ? l : 0;
     }
 
+    // ------------------------------------------------------------ journal RP (fichiers locaux, un par jour)
+
+    private const int JoursParPage = 15, LignesParPage = 100;
+
+    private static string JourDemande(string? s) =>
+        s is not null && JournalRp.JourValide(s) ? s : throw new AdminException("Jour invalide.");
+
+    /// <summary>Dossier du bot choisi : bots\Nom, à côté du dossier « base ».</summary>
+    private static (string Dossier, string Nom) DossierDuBot(SqliteConnection db, long bot)
+    {
+        using var c = Cmd(db, "SELECT nom FROM bots WHERE id = @b", ("@b", bot));
+        var nom = Path.GetFileName(c.ExecuteScalar() as string ?? "");
+        if (nom.Length == 0) throw new AdminException("Bot introuvable.");
+        var racine = Path.GetDirectoryName(Path.GetDirectoryName(Path.GetFullPath(db.DataSource)))!;
+        return (Path.Combine(racine, "bots", nom), nom);
+    }
+
+    private static (int Page, int Pages) Pagine(string? demandee, int total, int taille)
+    {
+        var pages = Math.Max(1, (total + taille - 1) / taille);
+        return (Math.Clamp(int.TryParse(demandee, out var p) ? p : 1, 1, pages), pages);
+    }
+
+    private static JsonObject JoursRp(SqliteConnection db, long bot, string? demandee)
+    {
+        var (dossier, _) = DossierDuBot(db, bot);
+        var jours = JournalRp.Jours(dossier);
+        var (page, pages) = Pagine(demandee, jours.Count, JoursParPage);
+        var liste = new JsonArray();
+        foreach (var j in jours.Skip((page - 1) * JoursParPage).Take(JoursParPage))
+            liste.Add(new JsonObject { ["jour"] = j, ["lignes"] = JournalRp.Lignes(dossier, j).Length });
+        return new JsonObject { ["jours"] = liste, ["total"] = jours.Count, ["page"] = page, ["pages"] = pages };
+    }
+
+    private static JsonObject PageRp(SqliteConnection db, long bot, string jour, string? demandee)
+    {
+        var lignes = JournalRp.Lignes(DossierDuBot(db, bot).Dossier, JourDemande(jour));
+        var (page, pages) = Pagine(demandee, lignes.Length, LignesParPage);
+        var liste = new JsonArray();
+        foreach (var l in lignes.Skip((page - 1) * LignesParPage).Take(LignesParPage)) liste.Add(l);
+        return new JsonObject { ["jour"] = jour, ["lignes"] = liste, ["total"] = lignes.Length, ["page"] = page, ["pages"] = pages };
+    }
+
+    // ------------------------------------------------------------ fiche d'une personne : résumés, notes, échanges, archives
+
+    private const int EchangesParPage = 20, ArchivesParPage = 10, NotesParPage = 10, SauvegardesParPage = 10;
+
+    private static bool EstProprietaire(SqliteConnection db, long personne) =>
+        Scalaire(db, "SELECT COUNT(*) FROM personnes WHERE id = @p AND lien = 'proprietaire'", ("@p", personne)) > 0;
+
+    private static void ExigerProprietaire(SqliteConnection db, long personne)
+    {
+        if (!EstProprietaire(db, personne)) throw new AdminException("L'intime est réservé à la fiche du propriétaire.");
+    }
+
+    private static JsonObject UnResume(string texte, string jour, bool auto) =>
+        new() { ["texte"] = texte, ["jour"] = jour, ["auto"] = auto };
+
+    private static void EcrireResume(SqliteConnection db, long personne, string mode, string texte, string motif)
+    {
+        Verifier(db, "personnes", personne);
+        var lignes = texte.Replace("\r", "").Split('\n').Select(l => l.Trim()).Where(l => l.Length > 0).ToList();
+        if (mode == BaseBots.ModeNormal && lignes.Count > 10) throw new AdminException($"Le résumé fait {lignes.Count} lignes, 10 au plus. Rien n'est enregistré.");
+        if (mode == BaseBots.ModeNormal) { BaseBots.SetResumeManuel(db, personne, texte, motif); return; }
+        if (mode != BaseBots.ModeIntime) throw new AdminException("Mode inconnu.");
+        ExigerProprietaire(db, personne);
+        var propre = string.Join("\n", lignes);
+        BaseBots.EcrireResumeMode(db, personne, mode, propre, false, motif);
+    }
+
+    /// <summary>Une page de lignes et le total, pour une requête filtrée. Toujours du plus récent au plus ancien.</summary>
+    private static JsonObject UnePage(SqliteConnection db, string colonnes, string table, string filtre, List<(string, object?)> p,
+        string? demandee, int taille, string nom, Func<SqliteDataReader, JsonObject> ligne)
+    {
+        var total = (int)Scalaire(db, $"SELECT COUNT(*) FROM {table} WHERE {filtre}", p.ToArray());
+        var (page, pages) = Pagine(demandee, total, taille);
+        var liste = new JsonArray();
+        using (var c = Cmd(db, $"SELECT {colonnes} FROM {table} WHERE {filtre} ORDER BY id DESC LIMIT {taille} OFFSET {(page - 1) * taille}", p.ToArray()))
+        using (var r = c.ExecuteReader())
+            while (r.Read()) liste.Add(ligne(r));
+        return new JsonObject { [nom] = liste, ["total"] = total, ["page"] = page, ["pages"] = pages };
+    }
+
+    // Filtres communs aux échanges et aux archives : mode, et dates « du » / « au » comprises.
+    private static string FiltreModeDate(NameValueCollection q, List<(string, object?)> p)
+    {
+        var f = "";
+        if (q["mode"] is { Length: > 0 } mode)
+        {
+            if (mode is not (BaseBots.ModeNormal or BaseBots.ModeFamily or BaseBots.ModeIntime)) throw new AdminException("Mode inconnu.");
+            f += " AND mode = @mode"; p.Add(("@mode", mode));
+        }
+        foreach (var (cle, signe) in new[] { ("du", ">="), ("au", "<=") })
+            if (q[cle] is { Length: > 0 } jour)
+            {
+                if (!DateOnly.TryParseExact(jour, "yyyy-MM-dd", out _)) throw new AdminException("Date invalide.");
+                f += $" AND substr(cree_le, 1, 10) {signe} @{cle}"; p.Add(("@" + cle, jour));
+            }
+        return f;
+    }
+
+    private static JsonObject Echanges(SqliteConnection db, long personne, NameValueCollection q)
+    {
+        var p = new List<(string, object?)> { ("@p", personne) };
+        var f = "personne_id = @p" + FiltreModeDate(q, p);
+        if (q["canal"] is { Length: > 0 } canal)
+        {
+            if (canal is not ("local" or "IM")) throw new AdminException("Canal inconnu.");
+            f += " AND canal = @canal"; p.Add(("@canal", canal));
+        }
+        var texte = TextTools.Normalize((q["q"] ?? "").Trim());
+        if (texte.Length > 0)
+        {
+            // Recherche sans tenir compte des majuscules ni des accents.
+            db.CreateFunction("contient", (string? t, string cherche) => t is not null && TextTools.Normalize(t).Contains(cherche, StringComparison.Ordinal), isDeterministic: true);
+            f += " AND (contient(texte_recu, @q) OR contient(texte_repondu, @q) OR contient(resume, @q))"; p.Add(("@q", texte));
+        }
+        return UnePage(db, "id, canal, texte_recu, texte_repondu, resume, cree_le, mode", "echanges", f, p, q["page"], EchangesParPage, "echanges", UnEchange);
+    }
+
+    private static JsonObject UnEchange(SqliteDataReader r) => new()
+    {
+        ["id"] = r.GetInt64(0), ["canal"] = r.GetString(1), ["recu"] = r.GetString(2), ["repondu"] = r.GetString(3),
+        ["resume"] = r.GetString(4), ["cree_le"] = r.GetString(5), ["mode"] = r.GetString(6),
+    };
+
+    private static JsonObject ArchivesResumes(SqliteConnection db, long personne, NameValueCollection q)
+    {
+        var p = new List<(string, object?)> { ("@p", personne) };
+        var f = "personne_id = @p" + FiltreModeDate(q, p);
+        return UnePage(db, "id, texte, motif, cree_le, mode", "resumes_archive", f, p, q["page"], ArchivesParPage, "archives", r => new JsonObject
+        {
+            ["id"] = r.GetInt64(0), ["texte"] = r.GetString(1), ["motif"] = r.GetString(2), ["cree_le"] = r.GetString(3), ["mode"] = r.GetString(4),
+        });
+    }
+
+    /// <summary>Une page de notes actives d'un seul mode : « partage » (Normal et Family) ou « intime » (fiche du propriétaire). Jamais les deux ensemble.</summary>
+    private static JsonObject Notes(SqliteConnection db, long personne, string mode, string? page)
+    {
+        if (mode is not (BaseBots.ModePartage or BaseBots.ModeIntime)) throw new AdminException("Mode inconnu.");
+        if (mode == BaseBots.ModeIntime) ExigerProprietaire(db, personne);
+        return PageNotes(db, "personne_id = @p AND mode = @m AND archivee = 0", new() { ("@p", personne), ("@m", mode) }, page);
+    }
+
+    /// <summary>Une page de notes archivées, chacune avec son mode. Les intimes : seulement sur la fiche du propriétaire.</summary>
+    private static JsonObject NotesArchivees(SqliteConnection db, long personne, string? page)
+    {
+        var p = new List<(string, object?)> { ("@p", personne), ("@m", BaseBots.ModeIntime) };
+        return PageNotes(db, "personne_id = @p AND archivee = 1" + (EstProprietaire(db, personne) ? "" : " AND mode <> @m"), p, page);
+    }
+
+    private static JsonObject PageNotes(SqliteConnection db, string filtre, List<(string, object?)> p, string? page) =>
+        UnePage(db, "id, texte, origine, archivee, verrouillee, cree_le, mode", "notes", filtre, p, page, NotesParPage, "notes", r => new JsonObject
+        {
+            ["id"] = r.GetInt64(0), ["texte"] = r.GetString(1), ["origine"] = r.GetString(2),
+            ["archivee"] = r.GetInt64(3) == 1, ["verrouillee"] = r.GetInt64(4) == 1, ["cree_le"] = r.GetString(5), ["mode"] = r.GetString(6),
+        });
+
     private static JsonNode Api(SqliteConnection db, string metode, string chemin, NameValueCollection q, JsonNode? c)
     {
         // ----- lectures
@@ -222,11 +391,33 @@ public static class AdminBase
         if (metode == "GET" && chemin == "/api/personnes")
             return Personnes(db, EntierBot(q["bot"]), q["q"] ?? "", q["archives"] == "1", q["tri"] ?? "", q["page"], q["taille"]);
         if (metode == "GET" && (chemin == "/api/personne" || chemin == "/api/personne/export"))
-            return Personne(db, Entier(q["id"]));
+            return Personne(db, Entier(q["id"]), complet: chemin == "/api/personne/export");
         if (metode == "GET" && chemin == "/api/fiches") return Fiches(db, EntierBot(q["bot"]));
         if (metode == "GET" && chemin == "/api/roles") return Roles(db, EntierBot(q["bot"]));
 
-        // ----- écritures
+        if (metode == "GET" && chemin == "/api/personne/resumes-modes")
+        {
+            // Résumé commun à Normal et Family (le résumé général de la base), et résumé Intime (fiche du propriétaire seulement).
+            var pid = Entier(q["id"]);
+            var g = BaseBots.ResumeComplet(db, pid);
+            var o = new JsonObject { [BaseBots.ModeNormal] = UnResume(g.Texte, g.Jour, g.Auto) };
+            if (EstProprietaire(db, pid))
+            {
+                var (texte, auto) = BaseBots.ResumeModeComplet(db, pid, BaseBots.ModeIntime);
+                o[BaseBots.ModeIntime] = UnResume(texte, BaseBots.ResumeModeJour(db, pid, BaseBots.ModeIntime), auto);
+            }
+            return o;
+        }
+        if (metode == "GET" && chemin == "/api/deverrouillage") return DeverrouillageLocal();
+        if (metode == "GET" && chemin == "/api/sauvegardes") return Sauvegardes(db, q["page"]);
+        if (metode == "GET" && chemin == "/api/personne/archives") return ArchivesResumes(db, Entier(q["id"]), q);
+        if (metode == "GET" && chemin == "/api/personne/echanges") return Echanges(db, Entier(q["id"]), q);
+        if (metode == "GET" && chemin == "/api/personne/notes") return Notes(db, Entier(q["id"]), q["mode"] ?? "", q["page"]);
+        if (metode == "GET" && chemin == "/api/personne/notes-archivees") return NotesArchivees(db, Entier(q["id"]), q["page"]);
+        if (metode == "GET" && chemin == "/api/journal-rp") return JoursRp(db, EntierBot(q["bot"]), q["page"]);
+        if (metode == "GET" && chemin == "/api/journal-rp/jour") return PageRp(db, EntierBot(q["bot"]), q["jour"] ?? "", q["page"]);
+
+        // ----- écritures (toute lecture doit être au-dessus de cette ligne)
         if (metode != "POST") throw new AdminException("Action inconnue.");
 
         if (chemin == "/api/personne/lien")
@@ -235,38 +426,28 @@ public static class AdminBase
             var impose = Txt(c, "mode_impose");
             if (lien is not ("autre" or "famille" or "proprietaire")) throw new AdminException("Lien inconnu.");
             if (impose is not ("" or "family")) throw new AdminException("Mode imposé inconnu.");
+            if (lien == "proprietaire") impose = ""; // le propriétaire est libre de son mode
             using var u = Cmd(db, "UPDATE personnes SET lien = @l, mode_impose = @m WHERE id = @i",
                 ("@l", lien), ("@m", impose), ("@i", Id(c, "id")));
             if (u.ExecuteNonQuery() == 0) throw new AdminException("Personne introuvable.");
             return Ok();
         }
-        if (metode == "GET" && chemin == "/api/personne/resumes-modes")
-        {
-            var pid = long.Parse(q["id"] ?? "0");
-            var o = new JsonObject();
-            foreach (var m in new[] { BaseBots.ModeFamily, BaseBots.ModeIntime })
-            {
-                var (texte, auto) = BaseBots.ResumeModeComplet(db, pid, m);
-                o[m] = new JsonObject { ["texte"] = texte, ["auto"] = auto };
-            }
-            var g = BaseBots.ResumeComplet(db, pid);
-            o["general"] = new JsonObject { ["texte"] = g.Texte, ["auto"] = g.Auto };
-            return o;
-        }
         if (chemin == "/api/personne/resume-mode")
         {
-            var mode = Txt(c, "mode");
-            if (mode is not ("family" or "intime")) throw new AdminException("Mode inconnu.");
-            BaseBots.EcrireResumeMode(db, Id(c, "id"), mode, Txt(c, "texte"), false);
+            EcrireResume(db, Id(c, "id"), Txt(c, "mode"), Txt(c, "texte"), "correction");
             return Ok();
         }
-        if (metode == "GET" && chemin == "/api/textes")
+        if (chemin == "/api/personne/resume-effacer")
         {
-            var o = new JsonObject();
-            var bot = EntierBot(q["bot"]);
-            foreach (var k in new[] { "contexte", "exemples", "rappel", "rappel_calme" })
-                o[k] = BaseBots.TexteBot(db, bot, k);
-            return o;
+            // Le texte part dans les archives : une suppression faite par erreur se rattrape.
+            EcrireResume(db, Id(c, "id"), Txt(c, "mode"), "", "supprime");
+            return Ok();
+        }
+        if (chemin == "/api/archive-resume/effacer")
+        {
+            using var d = Cmd(db, "DELETE FROM resumes_archive WHERE id = @i", ("@i", Id(c, "id")));
+            if (d.ExecuteNonQuery() == 0) throw new AdminException("Archive introuvable.");
+            return Ok();
         }
         if (chemin == "/api/fournisseur/enregistrer")
         {
@@ -313,47 +494,33 @@ public static class AdminBase
             up.ExecuteNonQuery();
             return Ok();
         }
-        if (metode == "GET" && chemin == "/api/sauvegardes") return Sauvegardes(db);
         if (chemin == "/api/sauvegarde/creer") return CreerSauvegarde(db);
         if (chemin == "/api/fusion/verifier") return new JsonObject { ["ok"] = true, ["message"] = SLBot.Memory.FusionBase.Verifier(Texte(c, "chemin")) };
         if (chemin == "/api/fusion/fusionner") return FusionnerBase(db, Texte(c, "chemin"));
+        if (chemin == "/api/deverrouillage/garder")
+        {
+            if (!SLBot.Memory.ConfigSource.GarderSurCePC())
+                throw new AdminException("Relance Slbotia et tape ton mot de passe maître, puis coche l'option.");
+            return DeverrouillageLocal();
+        }
+        if (chemin == "/api/deverrouillage/oublier")
+        {
+            SLBot.Memory.ConfigSource.OublierCePC(db);
+            return DeverrouillageLocal();
+        }
         if (chemin == "/api/cles/exporter") return ExporterCles(db, Texte(c, "motDePasse"));
         if (chemin == "/api/cles/importer") return ImporterCles(db, Texte(c, "chemin"), Texte(c, "motDePasse"));
         if (chemin == "/api/fournisseur/tester") return TesterFournisseur(db, Texte(c, "nom"));
         if (chemin == "/api/sauvegarde/tester") return new JsonObject { ["ok"] = true, ["message"] = SLBot.Memory.Sauvegarde.TesterDerniere(db) };
-        if (chemin == "/api/textes")
-        {
-            var cle = Txt(c, "cle");
-            if (cle is not ("contexte" or "exemples" or "rappel" or "rappel_calme")) throw new AdminException("Texte inconnu.");
-            BaseBots.EcrireTexte(db, Id(c, "bot"), cle, Txt(c, "texte"));
-            return Ok();
-        }
-        if (metode == "GET" && chemin == "/api/personne/archive-resume")
-        {
-            var a = new JsonArray();
-            using (var ar = Cmd(db, "SELECT texte, motif, cree_le FROM resumes_archive WHERE personne_id = @p ORDER BY id DESC", ("@p", long.Parse(q["id"] ?? "0"))))
-            using (var r = ar.ExecuteReader())
-                while (r.Read())
-                    a.Add(new JsonObject { ["texte"] = r.GetString(0), ["motif"] = r.GetString(1), ["cree_le"] = r.GetString(2) });
-            return a;
-        }
-        if (metode == "GET" && chemin == "/api/personne/notes-modes")
-        {
-            var a = new JsonArray();
-            foreach (var n in BaseBots.NotesDuPersonne(db, long.Parse(q["id"] ?? "0")))
-                a.Add(new JsonObject
-                {
-                    ["id"] = n.Id, ["mode"] = n.Mode, ["texte"] = n.Texte, ["origine"] = n.Origine,
-                    ["archivee"] = n.Archivee, ["verrouillee"] = n.Verrouillee, ["cree_le"] = n.Quand,
-                });
-            return a;
-        }
         if (chemin == "/api/personne/note-mode")
         {
             var mode = Txt(c, "mode");
             if (mode is not ("partage" or "normal" or "family" or "intime")) throw new AdminException("Mode inconnu.");
             // Normal et Famille partagent les notes (« partage ») ; seule l'intime reste à part.
-            BaseBots.AjouterNoteManuelle(db, Id(c, "id"), Txt(c, "texte"), mode == "intime" ? "intime" : "partage");
+            var pour = Id(c, "id");
+            Verifier(db, "personnes", pour);
+            if (mode == "intime") ExigerProprietaire(db, pour);
+            BaseBots.AjouterNoteManuelle(db, pour, Txt(c, "texte"), mode == "intime" ? "intime" : "partage");
             return Ok();
         }
         if (chemin == "/api/note/archiver")
@@ -366,14 +533,6 @@ public static class AdminBase
             BaseBots.SetNoteVerrou(db, Id(c, "id"), c?["verrouillee"] is JsonValue vr && vr.TryGetValue<bool>(out var vrb) && vrb);
             return Ok();
         }
-        if (chemin == "/api/personne/resume")
-        {
-            // Correction à la main : le texte est remplacé (l'ancien part en archive). L'interrupteur « automatique » ne bouge pas.
-            var id = Id(c, "id");
-            Verifier(db, "personnes", id);
-            BaseBots.SetResumeManuel(db, id, Txt(c, "texte"));
-            return Ok();
-        }
         if (chemin == "/api/personne/resume-auto")
         {
             var id = Id(c, "id");
@@ -381,7 +540,9 @@ public static class AdminBase
             bool auto = true;
             if (c?["auto"] is JsonValue av && av.TryGetValue<bool>(out var avb)) auto = avb;
             var modeRes = c?["mode"] is JsonValue mv && mv.TryGetValue<string>(out var mvs) ? mvs : "";
-            if (modeRes is not ("" or "family" or "intime")) throw new AdminException("Mode inconnu.");
+            if (modeRes == BaseBots.ModeNormal) modeRes = "";
+            if (modeRes is not ("" or "intime")) throw new AdminException("Mode inconnu.");
+            if (modeRes == "intime") ExigerProprietaire(db, id);
             BaseBots.SetResumeAuto(db, id, auto, modeRes);
             return Ok();
         }
@@ -413,7 +574,7 @@ public static class AdminBase
         {
             var id = Id(c, "id");
             Verifier(db, "personnes", id);
-            using var s = Cmd(db, "UPDATE personnes SET surnom = @s WHERE id = @p", ("@s", TextTools.CollapseSpaces(Txt(c, "surnom"))), ("@p", id));
+            using var s = Cmd(db, "UPDATE personnes SET surnom = @s WHERE id = @p", ("@s", MemoryStore.JoindreSurnoms(Txt(c, "surnom"))), ("@p", id));
             s.ExecuteNonQuery();
             return Ok();
         }
@@ -456,8 +617,7 @@ public static class AdminBase
             if (pid == 0) throw new AdminException("Note introuvable.");
             if (c?["texte"] is not null)
             {
-                var texte = Nettoyer(Txt(c, "texte"));
-                if (texte.Length == 0) throw new AdminException("La note ne peut pas être vide.");
+                var texte = NoteMain(Txt(c, "texte"));
                 using var t = Cmd(db, "UPDATE notes SET texte = @t WHERE id = @n", ("@t", texte), ("@n", id));
                 t.ExecuteNonQuery();
             }
@@ -537,7 +697,7 @@ public static class AdminBase
             using (var ins = Cmd(db,
                        "INSERT INTO personnes(bot_id, avatar_id, nom_compte, nom_affiche, surnom, premiere_vue, derniere_vue) VALUES(@b, @a, @u, @d, @s, @n, @n)",
                        ("@b", bot), ("@a", avatar), ("@u", Txt(c, "compte").Trim()), ("@d", Txt(c, "affiche").Trim()),
-                       ("@s", TextTools.CollapseSpaces(Txt(c, "surnom"))), ("@n", maintenant)))
+                       ("@s", MemoryStore.JoindreSurnoms(Txt(c, "surnom"))), ("@n", maintenant)))
                 ins.ExecuteNonQuery();
             return new JsonObject { ["ok"] = true, ["id"] = Scalaire(db, "SELECT last_insert_rowid()") };
         }
@@ -546,7 +706,7 @@ public static class AdminBase
             var id = Id(c, "id");
             Verifier(db, "personnes", id);
             using var m = Cmd(db, "UPDATE personnes SET nom_compte = @u, nom_affiche = @d, surnom = @s WHERE id = @p",
-                ("@u", Txt(c, "compte").Trim()), ("@d", Txt(c, "affiche").Trim()), ("@s", TextTools.CollapseSpaces(Txt(c, "surnom"))), ("@p", id));
+                ("@u", Txt(c, "compte").Trim()), ("@d", Txt(c, "affiche").Trim()), ("@s", MemoryStore.JoindreSurnoms(Txt(c, "surnom"))), ("@p", id));
             m.ExecuteNonQuery();
             return Ok();
         }
@@ -556,9 +716,7 @@ public static class AdminBase
         {
             var pid = Id(c, "personne");
             Verifier(db, "personnes", pid);
-            var texte = Nettoyer(Txt(c, "texte"));
-            if (texte.Length == 0) throw new AdminException("La note ne peut pas être vide.");
-            AjouterNote(db, pid, texte, "proprietaire", null, DateTime.Now);
+            AjouterNoteManuelle(db, pid, Txt(c, "texte"), ModePartage);
             return Ok();
         }
         if (chemin == "/api/note/effacer")
@@ -698,7 +856,8 @@ public static class AdminBase
         return new JsonObject { ["total"] = total, ["page"] = page, ["pages"] = pages, ["personnes"] = a };
     }
 
-    private static JsonObject Personne(SqliteConnection db, long id)
+    /// <summary>Fiche d'une personne. complet : avec ses notes et ses derniers échanges (export) ; la page les lit par pages, à part.</summary>
+    private static JsonObject Personne(SqliteConnection db, long id, bool complet)
     {
         JsonObject o;
         using (var c = Cmd(db, "SELECT avatar_id, nom_compte, nom_affiche, surnom, conversations, premiere_vue, derniere_vue, archivee " +
@@ -735,6 +894,7 @@ public static class AdminBase
         o["resume_auto"] = BaseBots.ResumeComplet(db, id).Auto;
         using (var lq = Cmd(db, "SELECT lien FROM personnes WHERE id = @p", ("@p", id)))
             o["profil_intime"] = (lq.ExecuteScalar() as string) == "proprietaire" ? BaseBots.ProfilIntime(db, id) : "";
+        if (!complet) return o;
         var notes = new JsonArray();
         bool estProprietaire;
         using (var lp = Cmd(db, "SELECT lien FROM personnes WHERE id = @p", ("@p", id)))
@@ -751,8 +911,7 @@ public static class AdminBase
         var echanges = new JsonArray();
         using (var c = Cmd(db, "SELECT id, canal, texte_recu, texte_repondu, resume, cree_le, mode FROM echanges WHERE personne_id = @p ORDER BY id DESC LIMIT 50", ("@p", id)))
         using (var r = c.ExecuteReader())
-            while (r.Read())
-                echanges.Add(new JsonObject { ["id"] = r.GetInt64(0), ["canal"] = r.GetString(1), ["recu"] = r.GetString(2), ["repondu"] = r.GetString(3), ["resume"] = r.GetString(4), ["cree_le"] = r.GetString(5), ["mode"] = r.GetString(6) });
+            while (r.Read()) echanges.Add(UnEchange(r));
         o["echanges"] = echanges;
         return o;
     }
@@ -826,15 +985,14 @@ public static class AdminBase
     /// <summary>Dossier racine du projet (défini au démarrage de la page admin).</summary>
     private static string _racine = "";
 
-    private static JsonNode Sauvegardes(SqliteConnection db)
+    /// <summary>Journal des sauvegardes, page par page, de la plus récente à la plus ancienne.</summary>
+    private static JsonObject Sauvegardes(SqliteConnection db, string? page)
     {
         SLBot.Memory.ConfigBase.Structure(db);
-        var a = new JsonArray();
-        using var c = Cmd(db, "SELECT fait_le, chemin, taille, resume, reussie, type FROM sauvegardes WHERE supprimee = 0 ORDER BY id DESC LIMIT 20");
-        using var r = c.ExecuteReader();
-        while (r.Read())
-            a.Add(new JsonObject { ["fait_le"] = r.GetString(0), ["chemin"] = r.GetString(1), ["taille"] = r.GetInt64(2), ["resume"] = r.GetString(3), ["reussie"] = r.GetInt64(4) == 1, ["type"] = r.GetString(5) });
-        return a;
+        return UnePage(db, "fait_le, taille, resume, reussie, type", "sauvegardes", "supprimee = 0", new(), page, SauvegardesParPage, "sauvegardes", r => new JsonObject
+        {
+            ["fait_le"] = r.GetString(0), ["taille"] = r.GetInt64(1), ["resume"] = r.GetString(2), ["reussie"] = r.GetInt64(3) == 1, ["type"] = r.GetString(4),
+        });
     }
 
     /// <summary>Sauvegarde manuelle : même module que la sauvegarde automatique.</summary>
@@ -870,6 +1028,17 @@ public static class AdminBase
             Log.Error("Fusion : " + ex.Message, ex);
             return new JsonObject { ["ok"] = false, ["message"] = "Échec de la fusion : " + ex.GetType().Name + " : " + ex.Message + " (détail dans logs\\base)." };
         }
+    }
+
+    /// <summary>« Ne plus demander sur ce PC » : état seulement, jamais de clé.</summary>
+    private static JsonObject DeverrouillageLocal()
+    {
+        var (actif, expire, activable) = SLBot.Memory.ConfigSource.EtatPC();
+        return new JsonObject
+        {
+            ["disponible"] = SLBot.Memory.DeverrouillagePC.Disponible, ["actif"] = actif, ["activable"] = activable,
+            ["expire"] = expire?.ToLocalTime().ToString("dd/MM/yyyy"), ["jours"] = SLBot.Memory.DeverrouillagePC.Jours,
+        };
     }
 
     /// <summary>Export chiffré des clés : le mot de passe maître est redemandé ; rien n'est renvoyé en clair.</summary>

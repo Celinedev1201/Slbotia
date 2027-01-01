@@ -16,6 +16,8 @@ public sealed class AvatarRecord
     public List<string> OwnerNotes { get; set; } = new();
     /// <summary>Notes du mode intime : jamais dans les notes partagées, seulement dans le prompt intime.</summary>
     public List<string> NotesIntime { get; set; } = new();
+    /// <summary>Notes intimes écrites par l'IA et non verrouillées : elle peut les corriger ou les archiver (numéro, texte).</summary>
+    public List<(long Id, string Texte)> NotesIntimeIa { get; set; } = new();
     public DateTime FirstSeen { get; set; } = DateTime.Now;
     public DateTime LastSeen { get; set; } = DateTime.Now;
     public int Conversations { get; set; }
@@ -28,15 +30,22 @@ public sealed class AvatarRecord
     /// <summary>Résumés des derniers échanges (3 à 4 lignes chacun), du plus ancien au plus récent.</summary>
     public List<string> Echanges { get; set; } = new();
 
-    /// <summary>Vue envoyée au prompt selon le mode. En Intime : seulement les notes intime (rien du partagé). Sinon : la fiche telle quelle.</summary>
+    /// <summary>Vue envoyée au prompt selon le mode. En Intime : seulement les notes intime (rien du partagé). Sinon : la fiche sans ses notes intimes.</summary>
     public AvatarRecord ForMode(bool intime)
     {
-        if (!intime) return this;
+        if (!intime)
+        {
+            // Hors Intime, les notes intimes ne quittent pas la fiche.
+            var vue = (AvatarRecord)MemberwiseClone();
+            vue.NotesIntime = new();
+            vue.NotesIntimeIa = new();
+            return vue;
+        }
         return new AvatarRecord
         {
             Id = Id, UserName = UserName, DisplayName = DisplayName, Nickname = Nickname,
             FirstSeen = FirstSeen, LastSeen = LastSeen, Conversations = Conversations, MetInLocal = MetInLocal,
-            Notes = NotesIntime, OwnerNotes = new(), Resume = "", InfosFixes = InfosFixes, Echanges = new(),
+            Notes = NotesIntime, NotesIntimeIa = NotesIntimeIa, OwnerNotes = new(), Resume = "", InfosFixes = InfosFixes, Echanges = new(),
         };
     }
 
@@ -109,12 +118,17 @@ public sealed class MemoryStore : IDisposable
                 MetInLocal = r.GetInt64(7) == 1,
             };
         }
-        using (var n = Cmd(_db, "SELECT texte, origine, mode FROM notes WHERE personne_id = @p AND archivee = 0 ORDER BY id", ("@p", pid)))
+        using (var n = Cmd(_db, "SELECT texte, origine, mode, id, verrouillee FROM notes WHERE personne_id = @p AND archivee = 0 ORDER BY id", ("@p", pid)))
         using (var r = n.ExecuteReader())
         {
             while (r.Read())
             {
-                if (r.GetString(2) == "intime") { rec.NotesIntime.Add(r.GetString(0)); continue; }
+                if (r.GetString(2) == ModeIntime)
+                {
+                    if (r.GetString(1) == "ia" && r.GetInt64(4) == 0) rec.NotesIntimeIa.Add((r.GetInt64(3), r.GetString(0)));
+                    else rec.NotesIntime.Add(r.GetString(0));
+                    continue;
+                }
                 if (r.GetString(1) == "proprietaire") rec.OwnerNotes.Add(r.GetString(0));
                 else rec.Notes.Add(r.GetString(0));
             }
@@ -130,11 +144,11 @@ public sealed class MemoryStore : IDisposable
         return rec;
     }
 
-    private List<string> Textes(long pid, string origine)
+    private List<string> Textes(long pid, string origine, string mode = ModePartage)
     {
         var liste = new List<string>();
-        using var c = Cmd(_db, "SELECT texte FROM notes WHERE personne_id = @p AND origine = @o AND archivee = 0 AND mode = 'partage'",
-            ("@p", pid), ("@o", origine));
+        using var c = Cmd(_db, "SELECT texte FROM notes WHERE personne_id = @p AND origine = @o AND archivee = 0 AND mode = @m",
+            ("@p", pid), ("@o", origine), ("@m", mode));
         using var r = c.ExecuteReader();
         while (r.Read()) liste.Add(r.GetString(0));
         return liste;
@@ -212,7 +226,23 @@ public sealed class MemoryStore : IDisposable
         }
     }
 
-    public void SetNickname(string id, string nickname)
+    /// <summary>
+    /// Liste de surnoms propre : séparés par des virgules, dans l'ordre donné, sans vide ni doublon.
+    /// Le deuxième texte s'ajoute à la suite du premier : il ne remplace jamais rien.
+    /// </summary>
+    public static string JoindreSurnoms(string actuels, string nouveaux = "")
+    {
+        var liste = new List<string>();
+        foreach (var s in (actuels + "," + nouveaux).Split(new[] { ',', ';', '\n' }))
+        {
+            var propre = TextTools.CollapseSpaces(s);
+            if (propre.Length > 0 && !liste.Contains(propre, StringComparer.CurrentCultureIgnoreCase)) liste.Add(propre);
+        }
+        return string.Join(", ", liste);
+    }
+
+    /// <summary>Ajoute un ou plusieurs surnoms. Ceux qui existent déjà restent tous : on n'en retire que sur la page admin.</summary>
+    public void AddNickname(string id, string nickname)
     {
         nickname = TextTools.CollapseSpaces(nickname);
         if (nickname.Length == 0 || nickname.Length > 120) return;
@@ -220,12 +250,13 @@ public sealed class MemoryStore : IDisposable
         {
             var pid = IdPersonne(id);
             if (pid is null) return;
-            using var c = Cmd(_db, "UPDATE personnes SET surnom = @s WHERE id = @p AND surnom <> @s", ("@s", nickname), ("@p", pid.Value));
-            if (c.ExecuteNonQuery() > 0) Log.Info($"Mémoire : surnom de {Charger(pid.Value)?.BestName} → « {nickname} »");
+            var tous = JoindreSurnoms(Charger(pid.Value)!.Nickname, nickname);
+            using var c = Cmd(_db, "UPDATE personnes SET surnom = @s WHERE id = @p AND surnom <> @s", ("@s", tous), ("@p", pid.Value));
+            if (c.ExecuteNonQuery() > 0) Log.Info($"Mémoire : surnoms de {Charger(pid.Value)?.BestName} → « {tous} »");
         }
     }
 
-    public void AddNote(string id, string note, bool fromOwner = false)
+    public void AddNote(string id, string note, bool fromOwner = false, string mode = ModePartage)
     {
         note = Nettoyer(note);
         if (note.Length == 0) return;
@@ -234,16 +265,41 @@ public sealed class MemoryStore : IDisposable
             var pid = IdPersonne(id);
             if (pid is null) return;
             var origine = fromOwner ? "proprietaire" : "ia";
-            if (Textes(pid.Value, origine).Any(n => TextTools.Normalize(n) == TextTools.Normalize(note))) return;
-            AjouterNote(_db, pid.Value, note, origine, origine == "ia" ? RoleActif() : null, DateTime.Now);
-            if (origine == "ia") ArchiverAuDela(pid.Value);
-            Log.Info($"Mémoire : note pour {Charger(pid.Value)?.BestName} → « {note} »");
+            if (Textes(pid.Value, origine, mode).Any(n => TextTools.Normalize(n) == TextTools.Normalize(note))) return;
+            AjouterNote(_db, pid.Value, note, origine, origine == "ia" ? RoleActif() : null, DateTime.Now, mode);
+            if (origine == "ia") ArchiverAuDela(pid.Value, mode);
+            // Le texte d'une note intime ne va pas dans le journal.
+            Log.Info(mode == ModeIntime
+                ? $"Mémoire : note intime ajoutée pour {Charger(pid.Value)?.BestName}"
+                : $"Mémoire : note pour {Charger(pid.Value)?.BestName} → « {note} »");
+        }
+    }
+
+    /// <summary>
+    /// L'IA corrige (texte) ou archive (texte null) une de ses notes intimes. Jamais une note du propriétaire,
+    /// une note verrouillée, une note d'une autre personne ou d'un autre mode.
+    /// </summary>
+    public bool ChangerNoteIntimeIa(string id, long note, string? texte)
+    {
+        lock (_sync)
+        {
+            var pid = IdPersonne(id);
+            if (pid is null) return false;
+            const string filtre = " WHERE id = @i AND personne_id = @p AND mode = 'intime' AND origine = 'ia' AND verrouillee = 0 AND archivee = 0";
+            var propre = texte is null ? "" : Nettoyer(texte);
+            if (texte is not null && propre.Length == 0) return false;
+            using var c = texte is null
+                ? Cmd(_db, "UPDATE notes SET archivee = 1" + filtre, ("@i", note), ("@p", pid.Value))
+                : Cmd(_db, "UPDATE notes SET texte = @t" + filtre, ("@t", propre), ("@i", note), ("@p", pid.Value));
+            var fait = c.ExecuteNonQuery() > 0;
+            if (fait) Log.Info($"Mémoire : note intime {(texte is null ? "archivée" : "corrigée")} par l'IA");
+            return fait;
         }
     }
 
     /// <summary>
     /// Fiche fournie par le propriétaire (connaissances.toml) : créée si besoin,
-    /// surnom imposé, notes ajoutées comme « infos du propriétaire ». La personne est considérée comme déjà connue.
+    /// surnoms ajoutés à ceux qui existent, notes ajoutées comme « infos du propriétaire ». La personne est considérée comme déjà connue.
     /// </summary>
     public void ImportKnown(string id, string userName, string? nickname, IEnumerable<string> notes)
     {
@@ -264,7 +320,7 @@ public sealed class MemoryStore : IDisposable
                        ("@u", T(userName)), ("@p", p)))
                 u.ExecuteNonQuery();
             if (!string.IsNullOrWhiteSpace(nickname))
-                using (var s = Cmd(_db, "UPDATE personnes SET surnom = @s WHERE id = @p", ("@s", nickname.Trim()), ("@p", p)))
+                using (var s = Cmd(_db, "UPDATE personnes SET surnom = @s WHERE id = @p", ("@s", JoindreSurnoms(Charger(p)!.Nickname, nickname)), ("@p", p)))
                     s.ExecuteNonQuery();
 
             var existantes = Textes(p, "proprietaire").Select(TextTools.Normalize).ToHashSet();
@@ -280,16 +336,16 @@ public sealed class MemoryStore : IDisposable
     }
 
     /// <summary>
-    /// Notes IA partagées : 15 actives au maximum (la limite du config). Quand une 16e arrive, la plus ancienne
+    /// Notes IA d'un mode (partagées, ou intimes) : 15 actives au maximum (la limite du config). Quand une 16e arrive, la plus ancienne
     /// non verrouillée est archivée, une seule à la fois. Les notes verrouillées comptent mais ne sortent jamais.
     /// </summary>
-    private void ArchiverAuDela(long pid)
+    private void ArchiverAuDela(long pid, string mode)
     {
         long total;
-        using (var t = Cmd(_db, "SELECT COUNT(*) FROM notes WHERE personne_id = @p AND origine = 'ia' AND archivee = 0 AND mode = 'partage'", ("@p", pid)))
+        using (var t = Cmd(_db, "SELECT COUNT(*) FROM notes WHERE personne_id = @p AND origine = 'ia' AND archivee = 0 AND mode = @m", ("@p", pid), ("@m", mode)))
             total = (long)t.ExecuteScalar()!;
         if (total <= _maxNotes) return;
-        using var plus = Cmd(_db, "SELECT id FROM notes WHERE personne_id = @p AND origine = 'ia' AND archivee = 0 AND verrouillee = 0 AND mode = 'partage' ORDER BY id LIMIT 1", ("@p", pid));
+        using var plus = Cmd(_db, "SELECT id FROM notes WHERE personne_id = @p AND origine = 'ia' AND archivee = 0 AND verrouillee = 0 AND mode = @m ORDER BY id LIMIT 1", ("@p", pid), ("@m", mode));
         if (plus.ExecuteScalar() is not long ancienne) return;
         using var arch = Cmd(_db, "UPDATE notes SET archivee = 1 WHERE id = @i", ("@i", ancienne));
         arch.ExecuteNonQuery();
@@ -327,7 +383,7 @@ public sealed class MemoryStore : IDisposable
         }
     }
 
-    /// <summary>Remplace le résumé de la personne (écrit par l'IA après un échange).</summary>
+    /// <summary>Remplace le résumé de la personne, commun à Normal et Family (écrit par l'IA après un échange).</summary>
     public void SetResume(string id, string texte)
     {
         lock (_sync)

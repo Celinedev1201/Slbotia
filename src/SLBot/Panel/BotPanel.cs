@@ -98,9 +98,9 @@ public sealed class BotPanel
         psi.ArgumentList.Add("--admin");
         var p = Process.Start(psi);
         if (p is null) return null;
-        if (SLBot.Memory.ConfigSource.MotDePasseSession is { } motDePasse)
+        if (SLBot.Memory.ConfigSource.LigneSession is { } ligne)
         {
-            p.StandardInput.WriteLine("motdepasse:" + motDePasse);
+            p.StandardInput.WriteLine(ligne);
             p.StandardInput.Flush();
         }
         return p;
@@ -370,9 +370,9 @@ public sealed class BotPanel
             if (p is null)
                 return $"Impossible de lancer « {nom} ».";
             // Le bot lit le mot de passe maître en première ligne de son entrée standard.
-            if (SLBot.Memory.ConfigSource.MotDePasseSession is { } motDePasseSession)
+            if (SLBot.Memory.ConfigSource.LigneSession is { } ligneSession)
             {
-                p.StandardInput.WriteLine("motdepasse:" + motDePasseSession);
+                p.StandardInput.WriteLine(ligneSession);
                 p.StandardInput.Flush();
             }
 

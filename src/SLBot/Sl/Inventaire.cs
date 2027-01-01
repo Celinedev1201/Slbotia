@@ -93,10 +93,10 @@ public static class Inventaire
     /// Actions déclenchées depuis la page : porter, attacher au HUD, debout, mettre la tenue, ajouter à la tenue.
     /// « tenue » et « ajouter » exigent confirme = true (confirmation faite par la page).
     /// </summary>
-    public static Task<string> ActionAsync(SlSession session, string action, string chemin, bool confirme, CancellationToken ct) =>
+    public static Task<string> ActionAsync(SlSession session, string action, string chemin, bool confirme, CancellationToken ct, Action<bool>? recu = null) =>
         // Un changement de tenue a son propre délai : il ne passe pas par celui de ExecuterAsync.
         confirme && (action is "tenue" or "ajouter")
-            ? PorterVetementsAsync(session, chemin, action == "tenue", ct)
+            ? PorterVetementsAsync(session, chemin, action == "tenue", ct, recu: recu)
             : ExecuterAsync(ct, t => action switch
         {
             "porter" when chemin.Length == 0 => Task.FromResult("Choisis un objet ou un dossier."),
@@ -116,16 +116,46 @@ public static class Inventaire
     private static readonly SemaphoreSlim Verrou = new(1, 1);
     private static readonly TimeSpan DelaiTenue = TimeSpan.FromMinutes(8);
 
-    /// <summary>Suivi d'un changement : Touche = vrai dès que l'avatar ou le COF a pu être modifié.</summary>
-    private sealed class Suivi { public bool Touche; }
+    /// <summary>Tenue en train d'être mise (vide si aucune) et résultat du dernier changement, pour l'affichage.</summary>
+    public static string EnCours { get; private set; } = "";
+    public static string DernierResultat { get; private set; } = "";
 
-    private static async Task<string> PorterVetementsAsync(SlSession session, string chemin, bool remplacer, CancellationToken ct)
+    /// <summary>Suivi d'un changement : Touche = vrai dès que l'avatar ou le COF a pu être modifié ; temps passé dans chaque étape.</summary>
+    private sealed class Suivi
     {
+        public bool Touche;
+        private readonly System.Diagnostics.Stopwatch _montre = System.Diagnostics.Stopwatch.StartNew();
+        private readonly List<string> _etapes = new();
+        private TimeSpan _depuis;
+
+        /// <summary>Fin d'une étape : son temps est celui écoulé depuis la fin de la précédente.</summary>
+        public void Fin(string etape)
+        {
+            var t = _montre.Elapsed;
+            _etapes.Add($"{etape} {(t - _depuis).TotalSeconds:0.0} s");
+            _depuis = t;
+        }
+
+        public string Texte() => string.Join(" | ", _etapes.Append($"total {_montre.Elapsed.TotalSeconds:0.0} s"));
+    }
+
+    // recu : appelé tout de suite, avec vrai si la demande est prise, faux si un changement est déjà en cours.
+    private static async Task<string> PorterVetementsAsync(SlSession session, string chemin, bool remplacer, CancellationToken ct, bool auRetour = false, Action<bool>? recu = null)
+    {
+        void Prevenir(bool prise)
+        {
+            try { recu?.Invoke(prise); }
+            catch (Exception ex) { Log.Warn("Tenue : accusé de réception non envoyé : " + ex.Message); }
+        }
         if (!await Verrou.WaitAsync(0, CancellationToken.None))
         {
             Log.Warn($"Tenue : demande « {chemin} » refusée, un changement de tenue est déjà en cours.");
+            Prevenir(false);
             return "Un changement de tenue est déjà en cours (ou une restauration). Attends qu'il soit fini. Rien n'a été fait.";
         }
+        EnCours = chemin;
+        Log.Info($"Tenue : commande reçue pour « {chemin} », changement en cours.");
+        Prevenir(true);
         // Le délai de la page ou du chat ne doit jamais couper un changement au milieu : il continue jusqu'au bout.
         var travail = Task.Run(async () =>
         {
@@ -133,17 +163,22 @@ public static class Inventaire
             try
             {
                 using var cts = new CancellationTokenSource(DelaiTenue);
-                return await PorterVetementsCoeurAsync(session, chemin, remplacer, suivi, cts.Token);
+                return DernierResultat = await PorterVetementsCoeurAsync(session, chemin, remplacer, auRetour, suivi, cts.Token);
             }
             catch (Exception ex)
             {
                 var cause = ex is OperationCanceledException ? "délai dépassé" : ex.Message;
                 Log.Error($"Tenue : changement « {chemin} » interrompu : {ex.GetType().Name} : {cause}");
-                if (!suivi.Touche) return $"Tenue non posée : {cause}. Rien n'a été modifié.";
+                if (!suivi.Touche) return DernierResultat = $"Tenue non posée : {cause}. Rien n'a été modifié.";
                 if (remplacer) MarquerEchec(session, chemin);
-                return $"Tenue « {chemin} » interrompue en cours de route : {cause}. Rien n'est enregistré.";
+                return DernierResultat = $"Tenue « {chemin} » interrompue en cours de route : {cause}. Rien n'est enregistré.";
             }
-            finally { Verrou.Release(); }
+            finally
+            {
+                Log.Info($"Tenue : temps des étapes pour « {chemin} » : {suivi.Texte()}.");
+                EnCours = "";
+                Verrou.Release();
+            }
         });
         try { return await travail.WaitAsync(ct); }
         catch (OperationCanceledException)
@@ -152,7 +187,7 @@ public static class Inventaire
         }
     }
 
-    private static async Task<string> PorterVetementsCoeurAsync(SlSession session, string chemin, bool remplacer, Suivi suivi, CancellationToken ct)
+    private static async Task<string> PorterVetementsCoeurAsync(SlSession session, string chemin, bool remplacer, bool auRetour, Suivi suivi, CancellationToken ct)
     {
         var client = session.Client;
         var cible = await ResoudreAsync(client, chemin, ct);
@@ -205,24 +240,48 @@ public static class Inventaire
             reset = objetReset;
         }
 
+        suivi.Fin("tenue demandée");
+
+        // Contenu de toutes les tenues du bot : sert à distinguer le corps (présent partout) des vêtements d'une tenue.
+        var autres = new HashSet<UUID>();   // objets d'autres tenues : ils ne restent pas portés hors de leur tenue
+        var vetements = new HashSet<UUID>(); // objets de la tenue demandée qui ne font pas partie du corps
+        if (remplacer)
+        {
+            var tenues = await LireTenuesAsync(client, ct);
+            if (tenues is null) return $"Tenue « {cible.Name} » non posée : la liste des tenues n'a pas pu être lue. Rien n'a été modifié.";
+            var demandes = pieces.Where(p => p.AssetType == AssetType.Object).Select(p => p.UUID).ToHashSet();
+            var socle = Socle(demandes, tenues);
+            autres = tenues.SelectMany(t => t).Where(id => !socle.Contains(id)).ToHashSet();
+            vetements = demandes.Where(id => !socle.Contains(id)).ToHashSet();
+        }
+
+        suivi.Fin("liste des tenues");
+
         // 3. État réel : COF lu sur le serveur, et prims attachés vus par le simulateur.
         var cof = await LireCofAsync(client, ct);
         if (cof is null) return $"Tenue « {cible.Name} » non posée : le dossier Current Outfit n'a pas pu être lu. Rien n'a été modifié.";
         await AttendreAsync(client, () => PortesReels(client).Count > 0, 10, ct);
         var reels = PortesReels(client);
-        foreach (var id in reels.Keys.ToList()) await ObjetAsync(client, id, ct); // noms et points connus pour la suite
+        // Noms et points connus pour la suite. Un objet illisible (temporaire) coûte 15 s : tous sont demandés en même temps.
+        var illisibles = (await Task.WhenAll(reels.Keys.Select(async id => (id, lu: await ObjetAsync(client, id, ct) is not null))))
+            .Where(x => !x.lu).Select(x => x.id).ToHashSet();
         JournaliserEtat(client, "avant", cof);
 
         // 4. Ce qui devra être porté à la fin : la tenue, et ce qui est toléré hors tenue (HUD/AO du bot, points HUD, bridge).
         var hud = UUIDHudEnregistre(session);
         var resetId = reset?.UUID ?? UUID.Zero;
         var voulus = pieces.ToDictionary(p => p.UUID);
+        var garderBridge = true;
+        bool Tolere(UUID id) => EstTolere(client, id, hud, resetId, autres, garderBridge);
         var toleres = new List<string>();
-        foreach (var id in reels.Keys.Concat(cof.Liens.Select(l => l.AssetUUID)).Distinct().ToList())
+        // Le lien vers le dossier de la tenue n'est pas un objet : le demander comme tel attendait 15 s pour rien.
+        var liensObjets = cof.Liens.Where(l => l.AssetType != AssetType.LinkFolder).Select(l => l.AssetUUID).ToHashSet();
+        foreach (var id in reels.Keys.Concat(liensObjets).Distinct().ToList())
         {
             if (voulus.ContainsKey(id)) continue;
-            var objet = await ObjetAsync(client, id, ct);
-            if (remplacer && !EstTolere(client, id, hud, resetId)) continue;
+            // Déjà demandé juste avant sans réponse : pas de deuxième attente, sauf pour un objet qui doit être gardé.
+            var objet = illisibles.Contains(id) && id != hud && !liensObjets.Contains(id) ? null : await ObjetAsync(client, id, ct);
+            if (remplacer && !Tolere(id)) continue;
             if (!remplacer && objet?.AssetType == AssetType.Bodypart &&
                 pieces.Any(p => p.AssetType == AssetType.Bodypart && TypeVetement(p) == TypeVetement(objet))) continue;
             if (objet is null)
@@ -250,6 +309,38 @@ public static class Inventaire
             Log.Warn($"Tenue : « {cible.Name} » ne contient pas de pièce « {type} » (obligatoire) : « {actuelle.Name} » reste portée.");
         }
 
+        // Second Life refuse tout objet au-delà de sa limite (38 en général), sans le dire : le contrôle est fait avant de toucher à quoi que ce soit.
+        var limite = LimiteObjets(client);
+        int Nombre() => voulus.Values.Count(v => v.AssetType == AssetType.Object);
+        if (remplacer && Nombre() > limite)
+        {
+            // Le bridge ne sert qu'à un viewer : il laisse sa place à une pièce de la tenue.
+            garderBridge = false;
+            foreach (var b in voulus.Values.Where(v => EstBridge(v) && !pieces.Any(p => p.UUID == v.UUID)).ToList())
+            {
+                voulus.Remove(b.UUID);
+                Log.Info($"Tenue : « {b.Name} » laisse sa place (limite de {limite} objets attachés).");
+            }
+        }
+        if (Nombre() > limite)
+        {
+            var phrase = $"elle demande {Nombre()} objets attachés (HUD gardés compris), Second Life en accepte {limite}. Retire {Nombre() - limite} objet(s) de la tenue.";
+            Log.Error($"Tenue « {cible.Name} » non posée : {phrase}");
+            return $"Tenue « {cible.Name} » non posée : {phrase} Rien n'a été modifié.";
+        }
+
+        // Retour de connexion avec la même tenue, déjà complète : le reset effacerait l'alpha posé par les vêtements. On ne touche à rien.
+        if (remplacer && auRetour && EcartCof(client, cof, voulus, remplacer) is null &&
+            voulus.Values.Where(v => v.AssetType == AssetType.Object).All(v => reels.ContainsKey(v.UUID)) &&
+            reels.Keys.All(id => voulus.ContainsKey(id) || Tolere(id)))
+        {
+            foreach (var g in pieces.Where(p => p.AssetType == AssetType.Gesture)) client.Self.ActivateGesture(g.UUID, g.AssetUUID);
+            Log.Info($"Tenue : « {cible.Name} » est déjà portée en entier ({reels.Count} objets attachés). Pas de reset alpha, rien n'est détaché.");
+            return $"Tenue « {cible.Name} » déjà portée, rien n'a été changé.";
+        }
+
+        suivi.Fin("état avant");
+
         string Echec(string raison)
         {
             Log.Error($"Tenue NON vérifiée (« {cible.Name} ») : {raison} Rien n'est enregistré.");
@@ -268,13 +359,24 @@ public static class Inventaire
             foreach (var g in gestesAnciens) client.Self.DeactivateGesture(g.UUID);
 
             // 6. Détachement réel de tout objet hors de la nouvelle tenue.
-            var aRetirer = PortesReels(client).Keys.Where(id => !voulus.ContainsKey(id) && !EstTolere(client, id, hud, resetId)).ToList();
-            var colles = await DetacherReelAsync(client, aRetirer, ct);
+            var aRetirer = PortesReels(client).Keys.Where(id => !voulus.ContainsKey(id) && !Tolere(id)).ToList();
+            var colles = await DetacherReelAsync(client, aRetirer, "hors tenue", ct);
             if (colles.Count > 0) return Echec("objet(s) encore attaché(s) après 2 détachements : " + Noms(client, colles) + ".");
+            if (reset is not null)
+            {
+                // Un vêtement déjà porté ne redit pas son alpha au corps après un reset : il est retiré avant, et reposé après.
+                var aReposer = PortesReels(client).Keys.Where(id => vetements.Contains(id) && id != hud).ToList();
+                colles = await DetacherReelAsync(client, aReposer, "de la tenue, à reposer après le reset", ct);
+                if (vetements.Count == 0) Log.Warn("Tenue : rien ne distingue le corps des vêtements (pas d'autre tenue comparable dans « My Outfits ») : aucun vêtement n'est reposé après le reset.");
+                if (colles.Count > 0) return Echec("vêtement(s) encore attaché(s) avant le reset : " + Noms(client, colles) + ".");
+            }
+
+            suivi.Fin("retrait");
 
             // 7. Reset alpha, entre le retrait et la pose.
             if (reset is null) Log.Info("Reset alpha non configuré pour ce bot, tenue posée sans reset.");
             else if (await ResetAlphaAsync(client, reset, ct) is string erreur) return Echec(erreur);
+            suivi.Fin("reset alpha");
         }
 
         // 8. Nouveaux liens dans le COF, puis pose des objets qui ne sont pas déjà réellement attachés.
@@ -282,11 +384,17 @@ public static class Inventaire
         var manque = await AlignerCofAsync(client, cible, voulus, descriptions, ajouter: true, remplacer, ct);
         if (manque is not null) return Echec("Current Outfit ne correspond pas à la tenue : " + manque + ".");
         var nonPoses = await AttacherReelAsync(client, voulus.Values.Where(v => v.AssetType == AssetType.Object).ToList(), ct);
-        if (nonPoses.Count > 0) return Echec("objet(s) non attaché(s) après 2 essais : " + Noms(client, nonPoses) + ".");
+        if (nonPoses.Count > 0)
+            return Echec("objet(s) non attaché(s) après 2 essais : " + Noms(client, nonPoses) +
+                         (PortesReels(client).Count >= limite ? $" (limite de {limite} objets attachés atteinte)" : "") + ".");
         foreach (var g in pieces.Where(p => p.AssetType == AssetType.Gesture)) client.Self.ActivateGesture(g.UUID, g.AssetUUID);
+
+        suivi.Fin("pose");
 
         // 9. Calcul de l'apparence par le serveur, à partir du COF.
         if (!await CalculerApparenceAsync(client, ct)) return Echec("le serveur n'a pas confirmé le calcul de l'apparence.");
+
+        suivi.Fin("apparence");
 
         // 10. Contrôle strict, relu sur le serveur et dans le simulateur.
         List<string> Ecarts()
@@ -297,7 +405,7 @@ public static class Inventaire
             if (absents.Count > 0) ecarts.Add("objet(s) non attaché(s) : " + string.Join(", ", absents));
             if (remplacer)
             {
-                var enTrop = portes.Keys.Where(id => !voulus.ContainsKey(id) && !EstTolere(client, id, hud, resetId)).ToList();
+                var enTrop = portes.Keys.Where(id => !voulus.ContainsKey(id) && !Tolere(id)).ToList();
                 if (enTrop.Count > 0) ecarts.Add("objet(s) hors tenue encore attaché(s) : " + Noms(client, enTrop));
                 var inconnus = PrimsSansIdentifiant(client);
                 if (inconnus.Count > 0) ecarts.Add("objet(s) attaché(s) non identifié(s) : " + string.Join(", ", inconnus));
@@ -313,8 +421,9 @@ public static class Inventaire
             JournaliserEtat(client, "après", cofFinal);
             if (EcartCof(client, cofFinal, voulus, remplacer) is string ecartCof) problemes.Add(ecartCof);
         }
+        suivi.Fin("vérification");
         if (problemes.Count > 0) return Echec(string.Join(" ; ", problemes) + ".");
-        Log.Info("Tenue : vérification OK. Current Outfit et objets réellement attachés correspondent à la tenue demandée.");
+        Log.Info($"Tenue : {Nombre()} objets sur {Nombre()} attachés, Current Outfit conforme. Le rendu visuel (peau, alpha) n'est pas vérifiable d'ici : à confirmer par une capture.");
 
         // Mémorise la dernière tenue portée : chemin exact et nom exact, dans la base du bot.
         if (remplacer)
@@ -347,6 +456,19 @@ public static class Inventaire
     /// Au retour de connexion : remet la dernière tenue portée (chemin et nom exacts, lus dans la base).
     /// Si elle manque ou a changé de nom, le journal le dit et la tenue actuelle est gardée.
     public static async Task RestaurerTenueAsync(SlSession session, CancellationToken ct)
+    {
+        await RestaurerTenueCoeurAsync(session, ct);
+        // Lecture seule, une fois par connexion : les tenues sont connues d'avance, la première commande n'attend pas.
+        try
+        {
+            await Task.Delay(TimeSpan.FromSeconds(20), ct);
+            await LireTenuesAsync(session.Client, ct);
+        }
+        catch (Exception) when (ct.IsCancellationRequested) { /* arrêt du bot demandé */ }
+        catch (Exception ex) { Log.Warn("Tenue : lecture d'avance des tenues impossible : " + ex.Message); }
+    }
+
+    private static async Task RestaurerTenueCoeurAsync(SlSession session, CancellationToken ct)
     {
         SLBot.Memory.TenueMemoire.Tenue? memo;
         try { memo = SLBot.Memory.TenueMemoire.Lire(session.DossierBot); }
@@ -401,7 +523,7 @@ public static class Inventaire
                 return;
             }
             Log.Info($"Tenue : rétablissement de « {memo.Nom} » ({lu} pièce(s))…");
-            Log.Info("Tenue : résultat du rétablissement : " + await PorterVetementsAsync(session, memo.Dossier, true, ct));
+            Log.Info("Tenue : résultat du rétablissement : " + await PorterVetementsAsync(session, memo.Dossier, true, ct, auRetour: true));
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)
         {
@@ -480,16 +602,134 @@ public static class Inventaire
         return UUID.TryParse(id, out var uuid) ? uuid : UUID.Zero;
     }
 
-    // Objet qui reste porté hors tenue : HUD/AO enregistré pour ce bot, objet sur un point HUD, bridge viewer standard.
+    private static bool EstBridge(InventoryItem? objet) =>
+        objet?.AssetType == AssetType.Object && objet.Name.Contains("Firestorm LSL Bridge", StringComparison.OrdinalIgnoreCase);
+
+    // Nombre d'objets que ce compte peut porter, donné par Second Life à la connexion (38 si absent).
+    private static int LimiteObjets(GridClient client)
+    {
+        var limite = client.Network.AccountLevelBenefits?.AttachmentLimit ?? 0;
+        return limite > 0 ? limite : 38;
+    }
+
+    /// <summary>
+    /// Socle d'une tenue (corps, tête, cheveux…) : ses objets présents dans presque toutes les tenues qui lui ressemblent.
+    /// Une tenue ressemble à une autre quand elles partagent au moins la moitié de leurs objets. Aucun nom d'objet n'est utilisé.
+    /// </summary>
+    public static HashSet<UUID> Socle(IReadOnlyCollection<UUID> tenue, IReadOnlyList<HashSet<UUID>> tenues)
+    {
+        var proches = tenues.Where(t => t.Count > 0 && tenue.Count > 0 &&
+            2 * tenue.Count(t.Contains) >= Math.Min(t.Count, tenue.Count)).ToList();
+        // Objets du socle même s'ils manquent à la tenue demandée (HUD du corps, par exemple).
+        return proches.SelectMany(t => t).Concat(tenue).Distinct()
+            .Where(id => proches.Count(t => t.Contains(id)) >= Math.Ceiling(0.8 * proches.Count)).ToHashSet();
+    }
+
+    // Objets de chaque tenue rangée dans « My Outfits » (sous-dossiers compris). Null si le dossier ne peut pas être lu.
+    private static async Task<List<HashSet<UUID>>?> LireTenuesAsync(GridClient client, CancellationToken ct)
+    {
+        if (await ResoudreAsync(client, DossierTenues, ct) is not InventoryFolder racine) return new List<HashSet<UUID>>();
+        return await LireTenuesDepuisAsync(client, racine, client.Network.CurrentSim?.Caps?.CapabilityURI("FetchInventoryDescendents2"), ct);
+    }
+
+    // Tenues déjà lues : identifiant du dossier → version et objets. Second Life change la version d'un dossier dès que son
+    // contenu change, et la donne avec la liste du dossier parent : même version = même contenu, pas de nouvelle lecture.
+    // Seuls les dossiers sans sous-dossier sont gardés (la version ne dit rien du contenu des sous-dossiers).
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<UUID, (int Version, HashSet<UUID> Objets)> TenuesLues = new();
+
+    private const int DossiersParDemande = 10, DemandesEnsemble = 6;
+
+    /// <summary>Lit les tenues par groupes de dossiers : une demande pour 10 dossiers, 6 demandes à la fois.</summary>
+    public static async Task<List<HashSet<UUID>>?> LireTenuesDepuisAsync(GridClient client, InventoryFolder racine, Uri? adresse, CancellationToken ct)
+    {
+        var tenues = new List<HashSet<UUID>>();
+        var file = new Queue<InventoryFolder>(new[] { racine });
+        int lus = 0, connus = 0;
+        while (file.Count > 0 && lus + connus < 300)
+        {
+            var groupe = new List<InventoryFolder>();
+            while (groupe.Count < DossiersParDemande * DemandesEnsemble && file.Count > 0)
+            {
+                var d = file.Dequeue();
+                if (d.Version > 0 && TenuesLues.TryGetValue(d.UUID, out var connue) && connue.Version == d.Version)
+                {
+                    connus++;
+                    if (connue.Objets.Count > 0) tenues.Add(connue.Objets);
+                }
+                else groupe.Add(d);
+            }
+            lus += groupe.Count;
+            var lots = await Task.WhenAll(groupe.Chunk(DossiersParDemande).Select(lot => LireDossiersAsync(client, lot, adresse, ct)));
+            if (lots.Any(l => l is null)) return null;
+            foreach (var (d, contenu) in lots.SelectMany(l => l!))
+            {
+                var sous = contenu.OfType<InventoryFolder>().ToList();
+                foreach (var s in sous) file.Enqueue(s);
+                // Un lien ne dit pas le type de sa cible : vêtements compris, sans effet sur le tri (ils ne sont jamais attachés).
+                var objets = contenu.OfType<InventoryItem>().Where(i => i.AssetType is AssetType.Link or AssetType.Object)
+                    .Select(i => i.IsLink() ? i.AssetUUID : i.UUID).ToHashSet();
+                if (objets.Count > 0) tenues.Add(objets);
+                if (sous.Count == 0 && objets.Count > 0 && d.Version > 0) TenuesLues[d.UUID] = (d.Version, objets);
+            }
+        }
+        Log.Info($"Tenue : {tenues.Count} tenue(s) comparée(s), {lus} dossier(s) lu(s), {connus} déjà connu(s).");
+        return tenues;
+    }
+
+    // Contenu de plusieurs dossiers en une seule demande. Un dossier absent de la réponse est relu seul. Null si un dossier est illisible.
+    private static async Task<List<(InventoryFolder Dossier, List<InventoryBase> Contenu)>?> LireDossiersAsync(
+        GridClient client, InventoryFolder[] lot, Uri? adresse, CancellationToken ct)
+    {
+        var recus = new System.Collections.Concurrent.ConcurrentDictionary<UUID, bool>();
+        var tout = new List<InventoryBase>();
+        if (adresse is not null)
+        {
+            void Recu(object? _, FolderUpdatedEventArgs e) { if (e.Success) recus[e.FolderID] = true; }
+            using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            cts.CancelAfter(TimeSpan.FromSeconds(20));
+            client.Inventory.FolderUpdated += Recu;
+            try
+            {
+                var demande = lot.Select(d => new InventoryFolder(d.UUID) { OwnerID = client.Self.AgentID }).ToList();
+                tout = await client.Inventory.RequestFolderContentsAsync(demande, adresse, true, true, InventorySortOrder.ByName, cts.Token);
+            }
+            catch (Exception ex) when (!ct.IsCancellationRequested) { Log.Warn("Tenue : lecture groupée impossible, dossiers relus un par un : " + ex.Message); recus.Clear(); }
+            finally { client.Inventory.FolderUpdated -= Recu; }
+            ct.ThrowIfCancellationRequested();
+        }
+        var parDossier = tout.ToLookup(x => x.ParentUUID);
+        var res = await Task.WhenAll(lot.Select(async d =>
+        {
+            if (recus.ContainsKey(d.UUID)) return (Dossier: d, Contenu: (List<InventoryBase>?)parDossier[d.UUID].ToList());
+            for (var essai = 1; ; essai++)
+            {
+                using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                cts.CancelAfter(TimeSpan.FromSeconds(20));
+                try { return (Dossier: d, Contenu: (List<InventoryBase>?)await ListerDossierAsync(client, d.UUID, cts.Token)); }
+                catch (Exception ex) when (!ct.IsCancellationRequested)
+                {
+                    if (essai < 2) continue;
+                    Log.Error($"Tenue : dossier « {d.Name} » illisible : {ex.Message}");
+                    return (Dossier: d, Contenu: (List<InventoryBase>?)null);
+                }
+            }
+        }));
+        return res.Any(x => x.Contenu is null) ? null : res.Select(x => (x.Dossier, x.Contenu!)).ToList();
+    }
+
+    // Objet qui reste porté hors tenue : HUD/AO enregistré pour ce bot, bridge viewer standard, et objet sur un point HUD
+    // sauf s'il appartient à une autre tenue (HUD de réglage ou d'auto-hide de la tenue précédente).
     // Point HUD : celui du simulateur si l'objet est attaché, sinon le dernier point connu de l'inventaire.
-    private static bool EstTolere(GridClient client, UUID id, UUID hud, UUID reset)
+    private static bool EstTolere(GridClient client, UUID id, UUID hud, UUID reset, HashSet<UUID> autres, bool garderBridge)
     {
         if (id == reset && reset != UUID.Zero) return false;
         if (hud != UUID.Zero && id == hud) return true;
         var objet = EnStock(client, id);
+        if (EstBridge(objet)) return garderBridge;
+        if (autres.Contains(id)) return false;
         if (PortesReels(client).TryGetValue(id, out var point)) { if (EstPointHud(point)) return true; }
         else if (objet?.AssetType == AssetType.Object && EstPointHud((AttachmentPoint)(objet.Flags & 0x7F))) return true;
-        return objet?.AssetType == AssetType.Object && objet.Name.Contains("Firestorm LSL Bridge", StringComparison.OrdinalIgnoreCase);
+        return false;
     }
 
     // Attend qu'une condition soit vraie (vérifiée toutes les 0,5 s). Renvoie faux si le délai est passé.
@@ -626,7 +866,7 @@ public static class Inventaire
     // ---- Attacher et détacher pour de vrai -------------------------------------------------------------------
 
     // Détache et attend que le simulateur ait retiré les prims (2 essais de 15 s). Renvoie ce qui est encore attaché.
-    private static async Task<List<UUID>> DetacherReelAsync(GridClient client, List<UUID> ids, CancellationToken ct)
+    private static async Task<List<UUID>> DetacherReelAsync(GridClient client, List<UUID> ids, string quoi, CancellationToken ct)
     {
         List<UUID> Restes() { var p = PortesReels(client); return ids.Where(p.ContainsKey).ToList(); }
         for (var essai = 1; essai <= 2 && Restes().Count > 0; essai++)
@@ -635,7 +875,7 @@ public static class Inventaire
             foreach (var id in Restes()) client.Appearance.Detach(id);
             await AttendreAsync(client, () => Restes().Count == 0, 15, ct);
         }
-        if (Restes().Count == 0) Log.Info($"Retrait : {ids.Count} objet(s) hors tenue, plus aucun attaché dans le simulateur.");
+        if (Restes().Count == 0) Log.Info($"Retrait : {ids.Count} objet(s) {quoi}, plus aucun attaché dans le simulateur.");
         return Restes();
     }
 
@@ -724,7 +964,7 @@ public static class Inventaire
             return null;
         }
         Log.Warn($"Reset alpha : « {reset.Name} » encore attaché après 40 s, détachement forcé.");
-        if ((await DetacherReelAsync(client, new List<UUID> { reset.UUID }, ct)).Count > 0)
+        if ((await DetacherReelAsync(client, new List<UUID> { reset.UUID }, "de reset", ct)).Count > 0)
             return $"reset alpha « {reset.Name} » encore attaché après détachement forcé.";
         return null;
     }

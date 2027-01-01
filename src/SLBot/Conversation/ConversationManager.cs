@@ -17,8 +17,6 @@ public sealed class ConversationManager
     private BotConfig _cfg;
     private AiClient? _ai;
     private AiClient? _aiIntime;
-    private AiClient? _aiCalme;
-    private volatile bool _calme;
     private readonly MemoryStore? _memory;
     private readonly OwnerCommands _commands;
 
@@ -47,12 +45,11 @@ public sealed class ConversationManager
     private string _reveil = "";
     private System.Threading.Timer? _battement;
 
-    public ConversationManager(BotConfig cfg, AiClient? ai, AiClient? aiIntime, AiClient? aiCalme, MemoryStore? memory)
+    public ConversationManager(BotConfig cfg, AiClient? ai, AiClient? aiIntime, MemoryStore? memory)
     {
         _cfg = cfg;
         _ai = ai;
         _aiIntime = aiIntime;
-        _aiCalme = aiCalme;
         _memory = memory;
         _mode = LireMode();
         _reveil = OuvrirSession();
@@ -76,19 +73,17 @@ public sealed class ConversationManager
     /// <summary>
     /// Config IA rechargée à chaud (config.toml ou persona.txt modifié) : la connexion SL ne bouge pas.
     /// </summary>
-    public void ApplyAiConfig(BotConfig cfg, AiClient? ai, AiClient? aiIntime, AiClient? aiCalme)
+    public void ApplyAiConfig(BotConfig cfg, AiClient? ai, AiClient? aiIntime)
     {
         lock (_modeLock)
         {
             _cfg = cfg;
             _ai = ai;
             _aiIntime = aiIntime;
-            _aiCalme = aiCalme;
             _commands.UpdateConfig(cfg);
         }
         // Un mode dont le modèle a disparu de la configuration revient au mode normal.
         if (aiIntime is null) SetIntime(false);
-        if (aiCalme is null) SetCalme(false);
     }
 
     private async Task HandleAsync(IncomingMessage msg)
@@ -105,6 +100,10 @@ public sealed class ConversationManager
                 }
 
             Log.Chat($"[{(msg.Channel == Channel.Im ? "IM" : "local")}] {msg.FromName} : {msg.Text}");
+
+            // Journal RP : chat local des personnages seulement. Jamais d'IM, d'objet ni de commande. Jamais relu par l'IA.
+            if (msg.Channel == Channel.Local && !msg.FromOwnerObject && !msg.Text.StartsWith('!'))
+                JournalRp.Ecrire(_cfg.Folder, msg.FromName, msg.Text);
 
             // Archive : tout message vu (local ou IM), qu'il reçoive une réponse ou non. Les commandes « ! » et les objets ne comptent pas.
             if (_memory is not null && !msg.FromOwnerObject && !msg.Text.StartsWith('!') && msg.FromName != _cfg.DisplayName)
@@ -272,13 +271,13 @@ public sealed class ConversationManager
                         ? _sheets.Select(speakerNames, msg.Text, Array.Empty<string>(), Array.Empty<string>())
                         : _sheets.Select(speakerNames, msg.Text, SceneDe(modeCourant).RecentSpeakers(), lines.TakeLast(6).Append(summary));
                     var system = PromptBuilder.BuildSystemPrompt(cfg, msg.Channel, whoPrompt, msg.FromOwner,
-                        session.RegionAccess, summary, lines, sheets, RecentOpenings(), corps, perspective, lienCourant, reperesTexte, approfondi, histoireFamille, histoireNormale);
+                        session.RegionAccess, summary, lines, sheets, RecentOpenings(), corps, perspective, lienCourant, reperesTexte, approfondi, histoireFamille, histoireNormale, modeCourant == BaseBots.ModeIntime);
                     // Si tout ne tient pas dans la mémoire de travail, on retire les lignes les plus anciennes.
                     while (lines.Count > 0 && EstimateTokens(system) + EstimateTokens(userLine) + maxChars / 2 > cfg.AiContextTokens * 0.9)
                     {
                         lines.RemoveAt(0);
                         system = PromptBuilder.BuildSystemPrompt(cfg, msg.Channel, whoPrompt, msg.FromOwner,
-                            session.RegionAccess, summary, lines, sheets, RecentOpenings(), corps, perspective, lienCourant, reperesTexte, approfondi, histoireFamille, histoireNormale);
+                            session.RegionAccess, summary, lines, sheets, RecentOpenings(), corps, perspective, lienCourant, reperesTexte, approfondi, histoireFamille, histoireNormale, modeCourant == BaseBots.ModeIntime);
                         WarnContextOnce();
                     }
                     messages = new List<ChatMessage> { new("system", system), new("user", userLine) };
@@ -291,7 +290,7 @@ public sealed class ConversationManager
                     var sheets = _sheets.Select(speakerNames, msg.Text, Array.Empty<string>(),
                         intime ? Array.Empty<string>() : past.TakeLast(4).Select(m => m.Content));
                     var system = PromptBuilder.BuildSystemPrompt(cfg, msg.Channel, whoPrompt, msg.FromOwner,
-                        session.RegionAccess, "", Array.Empty<string>(), sheets, RecentOpenings(), corps, perspective, lienCourant, reperesTexte, approfondi, histoireFamille, histoireNormale);
+                        session.RegionAccess, "", Array.Empty<string>(), sheets, RecentOpenings(), corps, perspective, lienCourant, reperesTexte, approfondi, histoireFamille, histoireNormale, modeCourant == BaseBots.ModeIntime);
                     messages = new List<ChatMessage> { new("system", system) };
                     while (past.Count >= 2 && EstimateTokens(system) + past.Sum(m => EstimateTokens(m.Content)) + maxChars / 2 > cfg.AiContextTokens * 0.9)
                     {
@@ -322,7 +321,7 @@ public sealed class ConversationManager
 
             var intime = modeCourant == BaseBots.ModeIntime;
             var (messages, userLine, history) = Build(intime);
-            var ai = _calme && _aiCalme is not null ? _aiCalme : _ai!;
+            var ai = _ai!;
             var modeCfg = ModeCfg(intime);
             maxChars = msg.Channel == Channel.Local ? modeCfg.MaxLocalChars : modeCfg.MaxImChars;
 
@@ -352,8 +351,7 @@ public sealed class ConversationManager
 
             // Pas de tirets longs : la propriétaire préfère le tiret court « - ».
             var cleaned = TextTools.CleanModelReply(raw, _cfg.DisplayName).Replace('—', '-').Replace('–', '-');
-            var (text, nickname, notes) = PromptBuilder.ExtractMemoryTags(cleaned);
-            if (intime) notes.Clear(); // la mémoire durable repart vers l'IA en ligne : rien d'intime dedans
+            var (text, nickname, notes, changements) = PromptBuilder.ExtractMemoryTags(cleaned);
             text = RemoveRepeatedOpening(text);
             text = TextTools.Shorten(text, maxChars);
 
@@ -363,6 +361,7 @@ public sealed class ConversationManager
                 text = SafetyFilter.Deflection;
                 nickname = null;
                 notes.Clear();
+                changements.Clear();
             }
 
             if (text.Length == 0)
@@ -388,9 +387,9 @@ public sealed class ConversationManager
                 _memory.JournaliserMessage(who.Id, _cfg.DisplayName, true, msg.Channel == Channel.Im ? "IM" : "local", text, modeCourant);
                 long? echange = _memory.JournaliserEchange(who.Id, msg.Channel == Channel.Im ? "IM" : "local", msg.Text, text, modeCourant);
                 // Intime : pas de résumé de l'échange, car il passerait par l'IA principale (peut-être en ligne).
-                if (echange is long eid && modeCourant != BaseBots.ModeIntime) _ = Task.Run(() => ResumerEchangeAsync(ai, eid, msg.Text, text));
-                if (modeCourant != BaseBots.ModeIntime) _ = Task.Run(() => MettreAJourResumeAsync(ai, who.Id, msg.Text, text));
-                else _ = Task.Run(() => MettreAJourResumeModeAsync(ai, msg.FromId.ToString(), msg.Text, text, modeCourant));
+                if (echange is long eid && modeCourant != BaseBots.ModeIntime) _ = Task.Run(() => ResumerEchangeAsync(ai, eid, NomPourResume(who, msg.FromOwner), msg.Text, text));
+                if (modeCourant != BaseBots.ModeIntime) _ = Task.Run(() => MettreAJourResumeAsync(ai, who.Id, msg.FromOwner, msg.Text, text));
+                else _ = Task.Run(() => MettreAJourResumeModeAsync(ai, who.Id, NomPourResume(who, msg.FromOwner), msg.Text, text, modeCourant));
             }
 
             if (history is not null)
@@ -403,10 +402,15 @@ public sealed class ConversationManager
 
             if (who is not null && _memory is not null)
             {
-                // Normal et Famille : même système de notes. Intime : aucune note écrite par l'IA (elles sont déjà vidées plus haut).
+                // Normal et Famille : même système de notes. Intime : ses propres notes, relues seulement en mode Intime (propriétaire).
+                if (modeCourant == BaseBots.ModeIntime)
+                {
+                    foreach (var n in notes.Take(1)) _memory.AddNote(who.Id, n, mode: BaseBots.ModeIntime);
+                    foreach (var (numero, nouveau) in changements.Take(3)) _memory.ChangerNoteIntimeIa(who.Id, numero, nouveau);
+                }
                 if (modeCourant != BaseBots.ModeIntime)
                 {
-                    if (nickname is not null) _memory.SetNickname(who.Id, nickname);
+                    if (nickname is not null) _memory.AddNickname(who.Id, nickname);
                     foreach (var n in notes.Take(1)) _memory.AddNote(who.Id, n);
                 }
             }
@@ -420,7 +424,7 @@ public sealed class ConversationManager
 
     private void Send(SlSession session, IncomingMessage msg, string text)
     {
-        if (msg.Channel == Channel.Local) session.SayLocal(text);
+        if (msg.Channel == Channel.Local) { session.SayLocal(text); JournalRp.Ecrire(_cfg.Folder, _cfg.DisplayName, text); }
         else session.SendIm(msg.FromId, text, msg.ImSessionId);
         _lastReplyTo[msg.FromId] = DateTime.UtcNow;
         Log.Chat($"[{(msg.Channel == Channel.Im ? "IM" : "local")}] {_cfg.DisplayName} → {msg.FromName} : {text}");
@@ -442,15 +446,15 @@ public sealed class ConversationManager
     }
 
     /// <summary>Résumé de 3 à 4 lignes d'un échange, écrit dans la base. Sans effet si l'IA ne répond pas.</summary>
-    private async Task ResumerEchangeAsync(AiClient ai, long echange, string recu, string repondu)
+    private async Task ResumerEchangeAsync(AiClient ai, long echange, string nom, string recu, string repondu)
     {
         try
         {
-            var consigne = $"Résume cet échange de chat en 3 à 4 lignes courtes, en français. {RegleRedaction()} " +
+            var consigne = $"Résume cet échange de chat en 3 à 4 lignes courtes, en français. {PromptBuilder.RegleResume(nom, _cfg.DisplayName)} {RegleNomProprietaire(_cfg)} " +
                            "Garde ce qui compte pour une prochaine conversation. Une ligne par idée, sans numéro, rien d'autre.\n\n" +
-                           $"Elle dit : {recu}\nTu réponds : {repondu}";
+                           $"{nom} dit : {recu}\nTu réponds : {repondu}";
             var reply = await ai.CompleteAsync(new List<ChatMessage> { new("user", consigne) }, 200, _ct);
-            var lignes = reply.Split('\n').Select(l => l.Trim().TrimStart('-', '*', '•', ' ')).Where(l => l.Length > 2).Take(4).ToList();
+            var lignes = PromptBuilder.LignesResume(reply, nom).Take(4).ToList();
             if (lignes.Count > 0) _memory?.SetResumeEchange(echange, string.Join("\n", lignes));
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -459,13 +463,14 @@ public sealed class ConversationManager
         }
     }
 
-    /// <summary>Réécrit le résumé de la personne (10 lignes au plus) après chaque échange, en gardant les infos importantes.</summary>
-    private async Task MettreAJourResumeAsync(AiClient ai, string avatarId, string recu, string repondu)
+    /// <summary>Réécrit le résumé de la personne (10 lignes au plus) après chaque échange, en gardant les infos importantes. Le même pour Normal et Family.</summary>
+    private async Task MettreAJourResumeAsync(AiClient ai, string avatarId, bool proprietaire, string recu, string repondu)
     {
         try
         {
             var who = _memory!.Get(avatarId);
             if (who is null) return;
+            var actuel = who.Resume;
             string jour;
             bool auto;
             using (var db = BaseBots.Ouvrir(BaseBots.Chemin(_cfg.Folder)))
@@ -474,28 +479,24 @@ public sealed class ConversationManager
                 (_, jour, auto) = BaseBots.ResumeComplet(db, pid);
             }
             if (!auto) return; // interrupteur arrêté : le résumé reste figé
-            var parts = new List<string>
-            {
-                $"Tu tiens le résumé d'une personne qui parle avec toi. 10 lignes au plus, en français. {RegleRedaction()}",
-                "Garde les informations importantes : dates, rendez-vous, concerts, projets, RP en cours, liens entre personnes, goûts.",
-                "Ajoute ce qui est durable dans le nouvel échange. Retire ce qui n'est plus vrai. N'invente rien.",
-                "Réponds seulement par les lignes du résumé, sans numéro.",
-            };
+            var nom = NomPourResume(who, proprietaire);
+            var parts = new List<string>();
             if (who.InfosFixes.Length > 0) parts.Add("Infos fixes (à garder telles quelles) :\n" + who.InfosFixes);
             if (who.OwnerNotes.Count > 0) parts.Add("Notes ajoutées à la main :\n" + string.Join("\n", who.OwnerNotes.Select(n => "- " + n)));
             if (who.Notes.Count > 0) parts.Add("Autres notes :\n" + string.Join("\n", who.Notes.Select(n => "- " + n)));
-            if (who.Resume.Length > 0) parts.Add("Résumé actuel :\n" + who.Resume);
-            parts.Add(RegleDeJour(jour));
-            parts.Add($"Nouvel échange. Elle dit : {recu}\nTu réponds : {repondu}");
-            var reply = await ai.CompleteAsync(new List<ChatMessage> { new("user", string.Join("\n\n", parts)) }, 400, _ct);
-            var lignes = reply.Split('\n').Select(l => l.Trim().TrimStart('-', '*', '•', ' ')).Where(l => l.Length > 2).ToList();
+            var demande = PromptBuilder.DemandeResume(nom, _cfg.DisplayName, RegleNomProprietaire(_cfg),
+                "Garde les informations importantes : dates, rendez-vous, concerts, projets, RP en cours, liens entre personnes, goûts.\n\n" +
+                "Ajoute ce qui est durable dans le nouvel échange. Retire ce qui n'est plus vrai. N'invente rien.",
+                parts, actuel, RegleDeJour(jour), recu, repondu);
+            var reply = await ai.CompleteAsync(new List<ChatMessage> { new("user", demande) }, 400, _ct);
+            var lignes = PromptBuilder.LignesResume(reply, nom);
             if (lignes.Count == 0) return;
             if (lignes.Count > 10)
             {
                 // 11e ligne : le bloc part en archive, et une note de synthèse (1 ou 2 phrases) rejoint les notes, à sa place dans le temps.
                 var bloc = string.Join("\n", lignes);
                 _memory!.ArchiverBloc(avatarId, bloc, "synthese");
-                var synthese = (await ai.CompleteAsync(new List<ChatMessage> { new("user", $"Voici le résumé d'une personne. Écris sa synthèse en 1 ou 2 phrases maximum, en français. Pour toi, écris « je » (tu es {_cfg.DisplayName}). Pour elle, son nom affiché. Réponds seulement par la synthèse.\n\n{bloc}") }, 120, _ct)).Trim();
+                var synthese = (await ai.CompleteAsync(new List<ChatMessage> { new("user", $"Voici le résumé de {nom}. Écris sa synthèse en 1 ou 2 phrases maximum, en français. {PromptBuilder.RegleResume(nom, _cfg.DisplayName)} Réponds seulement par la synthèse.\n\n{bloc}") }, 120, _ct)).Trim();
                 if (synthese.Length > 0) { _memory.AddNote(avatarId, synthese); _memory.SetResume(avatarId, ""); }
                 else _memory.SetResume(avatarId, string.Join("\n", lignes.Take(10)));
                 return;
@@ -644,9 +645,9 @@ public sealed class ConversationManager
         catch (Exception ex) { Log.Warn($"Scène non sauvegardée : {ex.Message}"); }
     }
 
-    /// <summary>Consigne de rédaction des résumés : « je » pour le bot, nom affiché pour la personne.</summary>
-    private string RegleRedaction() =>
-        $"Tu es {_cfg.DisplayName}. Écris « je » pour toi, et le nom affiché pour la personne. Jamais « l'interlocuteur », jamais une description de son apparence (regard, allure). " + RegleNomProprietaire(_cfg);
+    /// <summary>Nom de la personne écrit dans son résumé : celui réglé dans la base pour le propriétaire, sinon le nom affiché.</summary>
+    private string NomPourResume(AvatarRecord who, bool proprietaire) =>
+        proprietaire && _cfg.OwnerDisplayName.Length > 0 ? _cfg.OwnerDisplayName : who.BestName;
 
     /// <summary>Orthographe du nom du propriétaire, lue dans la base. Sans nom réglé : consigne générale.</summary>
     public static string RegleNomProprietaire(BotConfig cfg)
@@ -657,8 +658,8 @@ public sealed class ConversationManager
         return $"Le nom de ta propriétaire est {cfg.OwnerDisplayName} : écris toujours « {cfg.OwnerDisplayName} »{jamais}.";
     }
 
-    /// <summary>Résumé d'un mode (family ou intime), réécrit après chaque échange de ce mode. Jamais écrit dans le général.</summary>
-    private async Task MettreAJourResumeModeAsync(AiClient ai, string avatarId, string recu, string repondu, string mode)
+    /// <summary>Résumé du mode Intime, réécrit après chaque échange de ce mode. Jamais écrit dans le général.</summary>
+    private async Task MettreAJourResumeModeAsync(AiClient ai, string avatarId, string nom, string recu, string repondu, string mode)
     {
         try
         {
@@ -675,17 +676,11 @@ public sealed class ConversationManager
             }
             if (!auto) return; // interrupteur arrêté : le résumé de ce mode reste figé
 
-            var parts = new List<string>
-            {
-                $"Tu tiens le résumé d'une personne, pour un seul mode de discussion. 10 lignes au plus, en français. {RegleRedaction()}",
-                "Garde ce qui est durable dans ce mode. N'invente rien. Ne mélange rien avec les autres modes.",
-                "Réponds seulement par les lignes du résumé, sans numéro.",
-            };
-            if (actuel.Length > 0) parts.Add("Résumé actuel de ce mode :\n" + actuel);
-            parts.Add(RegleDeJour(jour));
-            parts.Add($"Nouvel échange. Elle dit : {recu}\nTu réponds : {repondu}");
-            var reply = await ai.CompleteAsync(new List<ChatMessage> { new("user", string.Join("\n\n", parts)) }, 400, _ct);
-            var lignes = reply.Split('\n').Select(l => l.Trim().TrimStart('-', '*', '•', ' ')).Where(l => l.Length > 2).Take(10).ToList();
+            var demande = PromptBuilder.DemandeResume(nom, _cfg.DisplayName, RegleNomProprietaire(_cfg),
+                "Ce résumé sert dans un seul mode de discussion. Garde ce qui est durable dans ce mode. N'invente rien. Ne mélange rien avec les autres modes.",
+                Array.Empty<string>(), actuel, RegleDeJour(jour), recu, repondu);
+            var reply = await ai.CompleteAsync(new List<ChatMessage> { new("user", demande) }, 400, _ct);
+            var lignes = PromptBuilder.LignesResume(reply, nom).Take(10).ToList();
             if (lignes.Count == 0) return;
             using var ecriture = BaseBots.Ouvrir(BaseBots.Chemin(_cfg.Folder));
             BaseBots.EcrireResumeMode(ecriture, personne, mode, string.Join("\n", lignes), false);
@@ -714,42 +709,15 @@ public sealed class ConversationManager
     public bool IntimeAvailable => _aiIntime is not null;
 
     /// <summary>Le résumé de scène passe par l'IA en ligne : jamais pendant le mode intime.</summary>
-    private AiClient? SummaryAi() => _cfg.SceneSummary && !_calme && !IsIntime() ? _ai : null;
+    private AiClient? SummaryAi() => _cfg.SceneSummary && !IsIntime() ? _ai : null;
 
     private BotConfig ModeCfg(bool intime) =>
-        intime ? _cfg.IntimateAi! : _calme && _cfg.CalmAi is not null ? _cfg.CalmAi : _cfg;
-
-    public bool CalmeAvailable => _aiCalme is not null;
-    public bool IsCalme => _calme;
-
-    /// <summary>!calme / !normal. En quittant, la scène est effacée comme pour l'intime.</summary>
-    public void SetCalme(bool on)
-    {
-        lock (_modeLock)
-        {
-            var was = _calme;
-            _calme = on;
-            // Deux modèles locaux ensemble ne tiennent pas sur la carte avec Firestorm : on décharge Gemma d'abord.
-            if (on && !was && _aiCalme is not null) _ = Task.Run(async () =>
-            {
-                if (_aiIntime is not null) await _aiIntime.UnloadAsync(_ct);
-                await _aiCalme.CheckAsync(_ct);
-            });
-            if (!on && was) ForgetIntimate();
-        }
-    }
+        intime ? _cfg.IntimateAi! : _cfg;
 
     /// <summary>Mode intime en cours ? Seulement si activé à la main (!intime).</summary>
     public bool IsIntime()
     {
         lock (_modeLock) return _mode == BaseBots.ModeIntime;
-    }
-
-    /// <summary>Décharge Qwen puis charge Gemma : les deux ensemble débordent de la carte graphique.</summary>
-    private async Task PreloadIntimeAsync()
-    {
-        if (_aiCalme is not null) await _aiCalme.UnloadAsync(_ct);
-        await _aiIntime!.CheckAsync(_ct);
     }
 
     /// <summary>!intime / !normal.</summary>
@@ -903,12 +871,5 @@ public sealed class ConversationManager
         }
     }
 
-    /// <summary>Rien de la scène intime ne doit repartir vers l'IA en ligne.</summary>
-    private void ForgetIntimate()
-    {
-        SceneDe(BaseBots.ModeIntime).Clear();
-        _historyIntime.Clear();
-        lock (_recentOpenings) _recentOpenings.Clear();
-    }
     public int PendingRequests => Volatile.Read(ref _pending);
 }

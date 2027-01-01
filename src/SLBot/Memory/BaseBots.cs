@@ -66,7 +66,8 @@ CREATE TABLE IF NOT EXISTS resumes_archive (
     personne_id  INTEGER NOT NULL REFERENCES personnes(id) ON DELETE CASCADE,
     texte        TEXT NOT NULL,
     motif        TEXT NOT NULL,
-    cree_le      TEXT NOT NULL
+    cree_le      TEXT NOT NULL,
+    mode         TEXT NOT NULL DEFAULT 'normal'
 );
 CREATE INDEX IF NOT EXISTS resumes_archive_personne ON resumes_archive(personne_id);
 CREATE TABLE IF NOT EXISTS resumes (
@@ -395,7 +396,7 @@ CREATE TABLE IF NOT EXISTS migrations (
         return c.ExecuteScalar() is long l ? l : null;
     }
 
-    /// <summary>Résumé d'un mode (family ou intime) et son interrupteur « mise à jour automatique » (1 par défaut).</summary>
+    /// <summary>Résumé d'un mode à part (intime) et son interrupteur « mise à jour automatique » (1 par défaut).</summary>
     public static (string Texte, bool Auto) ResumeModeComplet(SqliteConnection db, long personne, string mode)
     {
         using var c = Cmd(db, "SELECT texte, auto FROM resumes_modes WHERE personne_id = @p AND mode = @m", ("@p", personne), ("@m", mode));
@@ -403,32 +404,70 @@ CREATE TABLE IF NOT EXISTS migrations (
         return r.Read() ? (r.GetString(0), r.GetInt64(1) == 1) : ("", true);
     }
 
-    /// <summary>Écrit le résumé d'un mode. Une correction faite à la main (verrouille = true) n'est jamais réécrite par l'automatique.</summary>
-    public static void EcrireResumeMode(SqliteConnection db, long personne, string mode, string texte, bool verrouille)
+    /// <summary>
+    /// Normal et Family partagent un seul résumé, le résumé général. Réunit les résumés Family écrits à part par les anciennes versions :
+    /// le texte Family devient le résumé, et l'ancien texte Normal part entier dans les archives avant d'être remplacé.
+    /// Rien n'est mélangé ni perdu. Sans résumé Family à part, ne fait rien.
+    /// </summary>
+    private static void ReunirResumesFamily(SqliteConnection db)
     {
+        using (var n = Cmd(db, "SELECT COUNT(*) FROM resumes_modes WHERE mode = 'family'"))
+            if ((long)n.ExecuteScalar()! == 0) return;
+        Executer(db, "BEGIN IMMEDIATE");
+        try
+        {
+            var tous = new List<(long Personne, string Texte, string Quand, string Jour, bool Auto)>();
+            using (var c = Cmd(db, "SELECT personne_id, texte, modifie_le, jour, auto FROM resumes_modes WHERE mode = 'family'"))
+            using (var r = c.ExecuteReader())
+                while (r.Read()) tous.Add((r.GetInt64(0), r.GetString(1), r.GetString(2), r.GetString(3), r.GetInt64(4) == 1));
+            foreach (var f in tous)
+            {
+                var (general, _, auto) = ResumeComplet(db, f.Personne);
+                if (f.Texte.Trim().Length > 0 && f.Texte.Trim() != general.Trim())
+                {
+                    if (general.Trim().Length > 0) ArchiverResume(db, f.Personne, general, "remplace");
+                    using var up = Cmd(db,
+                        "INSERT INTO resumes(personne_id, texte, manuel, modifie_le, jour) VALUES(@p, @t, 0, @d, @j) " +
+                        "ON CONFLICT(personne_id) DO UPDATE SET texte = @t, modifie_le = @d, jour = @j",
+                        ("@p", f.Personne), ("@t", f.Texte), ("@d", f.Quand), ("@j", f.Jour));
+                    up.ExecuteNonQuery();
+                }
+                // Une mise à jour automatique arrêtée à la main reste arrêtée.
+                if (auto && !f.Auto) SetResumeAuto(db, f.Personne, false, "");
+            }
+            Executer(db, "DELETE FROM resumes_modes WHERE mode = 'family'");
+            Executer(db, "COMMIT");
+        }
+        catch { Executer(db, "ROLLBACK"); throw; }
+    }
+
+    /// <summary>Écrit le résumé d'un mode à part (intime). L'ancien part en archive, avec son mode.</summary>
+    public static void EcrireResumeMode(SqliteConnection db, long personne, string mode, string texte, bool verrouille, string motif = "remplace")
+    {
+        var (ancien, _) = ResumeModeComplet(db, personne, mode);
+        if (ancien.Length > 0 && ancien != texte) ArchiverResume(db, personne, ancien, motif, mode);
         using var c = Cmd(db, "INSERT INTO resumes_modes(personne_id, mode, texte, verrouille, modifie_le, jour) VALUES(@p, @m, @t, @v, @d, @j) " +
                               "ON CONFLICT(personne_id, mode) DO UPDATE SET texte = @t, verrouille = MAX(verrouille, @v), modifie_le = @d, jour = @j",
             ("@p", personne), ("@m", mode), ("@t", texte), ("@v", verrouille ? 1 : 0), ("@d", Iso(DateTime.UtcNow)), ("@j", JourMaintenant()));
         c.ExecuteNonQuery();
     }
 
-    /// <summary>Toutes les notes d'une personne, tous modes confondus (le mode est dans chaque note).</summary>
-    public static List<(long Id, string Mode, string Texte, string Origine, bool Archivee, bool Verrouillee, string Quand)> NotesDuPersonne(SqliteConnection db, long personne)
+    /// <summary>Note écrite à la main : 2000 caractères au plus. Trop longue ou vide : refusée, jamais coupée en silence.</summary>
+    public static string NoteMain(string texte)
     {
-        var liste = new List<(long, string, string, string, bool, bool, string)>();
-        using var c = Cmd(db, "SELECT id, mode, texte, origine, archivee, verrouillee, cree_le FROM notes WHERE personne_id = @p ORDER BY cree_le DESC", ("@p", personne));
-        using var r = c.ExecuteReader();
-        while (r.Read())
-            liste.Add((r.GetInt64(0), r.GetString(1), r.GetString(2), r.GetString(3), r.GetInt64(4) == 1, r.GetInt64(5) == 1, r.GetString(6)));
-        return liste;
+        var t = TextTools.CollapseSpaces(texte);
+        if (t.Length == 0) throw new ArgumentException("La note ne peut pas être vide.");
+        if (t.Length > 2000) throw new ArgumentException($"La note fait {t.Length} caractères, 2000 au plus. Coupe-la en deux notes.");
+        return t;
     }
 
     /// <summary>Note saisie à la main par le propriétaire : validée d'office, donc verrouillée.</summary>
     public static void AjouterNoteManuelle(SqliteConnection db, long personne, string texte, string mode)
     {
         using var c = Cmd(db, "INSERT INTO notes(personne_id, texte, origine, role_id, cree_le, archivee, mode, verrouillee) VALUES(@p, @t, 'proprietaire', NULL, @d, 0, @m, 1)",
-            ("@p", personne), ("@t", texte), ("@d", Iso(DateTime.UtcNow)), ("@m", mode));
+            ("@p", personne), ("@t", NoteMain(texte)), ("@d", Iso(DateTime.UtcNow)), ("@m", mode));
         c.ExecuteNonQuery();
+        if (mode != ModeIntime) Regenerer(db, personne);
     }
 
     public static void SetNoteArchivee(SqliteConnection db, long note, bool archivee)
@@ -441,14 +480,6 @@ CREATE TABLE IF NOT EXISTS migrations (
     public static void SetNoteVerrou(SqliteConnection db, long note, bool verrouillee)
     {
         using var c = Cmd(db, "UPDATE notes SET verrouillee = @v WHERE id = @i", ("@v", verrouillee ? 1 : 0), ("@i", note));
-        c.ExecuteNonQuery();
-    }
-
-    /// <summary>Note d'un mode (family ou intime) : jamais visible dans les notes générales.</summary>
-    public static void AjouterNoteMode(SqliteConnection db, long personne, string texte, string mode)
-    {
-        using var c = Cmd(db, "INSERT INTO notes(personne_id, texte, origine, role_id, cree_le, archivee, mode) VALUES(@p, @t, 'ia', NULL, @d, 0, @m)",
-            ("@p", personne), ("@t", texte), ("@d", Iso(DateTime.UtcNow)), ("@m", mode));
         c.ExecuteNonQuery();
     }
 
@@ -579,6 +610,8 @@ CREATE TABLE IF NOT EXISTS migrations (
             Executer(db, "ALTER TABLE personnes ADD COLUMN mode_impose TEXT NOT NULL DEFAULT ''");
         if (!colPersonnes.Contains("profil_intime"))
             Executer(db, "ALTER TABLE personnes ADD COLUMN profil_intime TEXT NOT NULL DEFAULT ''");
+        // Le propriétaire est libre de son mode : un mode imposé sur sa fiche n'a pas de sens.
+        Executer(db, "UPDATE personnes SET mode_impose = '' WHERE lien = 'proprietaire' AND mode_impose <> ''");
         // Journal : colonne « mode » (normal, family, intime) sur les échanges et les messages.
         foreach (var (table, colonne) in new[] { ("echanges", "mode"), ("messages", "mode") })
         {
@@ -630,6 +663,11 @@ CREATE TABLE IF NOT EXISTS migrations (
             while (r5.Read()) colResumesGen.Add(r5.GetString(0));
         if (!colResumesGen.Contains("jour"))
             Executer(db, "ALTER TABLE resumes ADD COLUMN jour TEXT NOT NULL DEFAULT ''");
+        // Mode d'un résumé archivé. Les anciennes archives viennent toutes du résumé général : « normal ».
+        using (var info6 = Cmd(db, "SELECT COUNT(*) FROM pragma_table_info('resumes_archive') WHERE name = 'mode'"))
+            if ((long)info6.ExecuteScalar()! == 0)
+                Executer(db, "ALTER TABLE resumes_archive ADD COLUMN mode TEXT NOT NULL DEFAULT 'normal'");
+        ReunirResumesFamily(db);
     }
 
     /// <summary>
@@ -823,44 +861,43 @@ CREATE TABLE IF NOT EXISTS migrations (
         return c.ExecuteScalar() as string ?? "";
     }
 
+    /// <summary>Nom affiché d'une personne dans sa fiche, ou vide.</summary>
+    public static string NomAffiche(string dossierBot, string avatar)
+    {
+        try
+        {
+            using var db = Ouvrir(Chemin(dossierBot));
+            using var c = Cmd(db, "SELECT p.nom_affiche FROM personnes p JOIN bots b ON b.id = p.bot_id WHERE b.nom = @n AND p.avatar_id = @a AND p.archivee = 0",
+                ("@n", NomBot(dossierBot)), ("@a", avatar));
+            return (c.ExecuteScalar() as string ?? "").Trim();
+        }
+        catch (Exception ex)
+        {
+            Log.Warn($"Nom de la personne non lu : {ex.Message}");
+            return "";
+        }
+    }
+
     public static void EcrireProfilIntime(SqliteConnection db, long personne, string texte)
     {
         using var c = Cmd(db, "UPDATE personnes SET profil_intime = @t WHERE id = @p", ("@t", texte.Replace("\r", "").Trim()), ("@p", personne));
         c.ExecuteNonQuery();
     }
 
-    /// <summary>Persona du rôle actif du bot, lu en base seulement. Sans rôle actif : texte vide et un avertissement.</summary>
-    public static string PersonaPour(string dossierBot, string repli)
-    {
-        try
-        {
-            using var db = Ouvrir(Chemin(dossierBot));
-            using var c = Cmd(db, "SELECT r.persona FROM roles r JOIN bots b ON b.id = r.bot_id WHERE b.nom = @n AND r.actif = 1",
-                ("@n", NomBot(dossierBot)));
-            var texte = c.ExecuteScalar() as string;
-            if (texte is null) Log.Warn($"Aucun rôle actif en base pour {NomBot(dossierBot)} : le bot n'a pas de personnalité.");
-            return texte ?? "";
-        }
-        catch (Exception ex)
-        {
-            Log.Warn($"Personnalité illisible en base : {ex.Message}");
-            return "";
-        }
-    }
-
     /// <summary>Archive d'un résumé remplacé ou d'un bloc de synthèse : rien n'est effacé, on peut y revenir.</summary>
-    public static void ArchiverResume(SqliteConnection db, long personne, string texte, string motif)
+    public static void ArchiverResume(SqliteConnection db, long personne, string texte, string motif, string mode = ModeNormal)
     {
-        using var c = Cmd(db, "INSERT INTO resumes_archive(personne_id, texte, motif, cree_le) VALUES(@p, @t, @m, @d)",
-            ("@p", personne), ("@t", texte), ("@m", motif), ("@d", Maintenant()));
+        using var c = Cmd(db, "INSERT INTO resumes_archive(personne_id, texte, motif, cree_le, mode) VALUES(@p, @t, @m, @d, @mo)",
+            ("@p", personne), ("@t", texte), ("@m", motif), ("@d", Maintenant()), ("@mo", mode));
         c.ExecuteNonQuery();
     }
 
     /// <summary>Résumé de la personne : 10 lignes au plus, les notes actives les plus récentes. Toujours regénéré ; les infos fixes sont à part (infos_fixes).</summary>
     public static void Regenerer(SqliteConnection db, long personne)
     {
-        // Le résumé est écrit par l'IA après chaque échange (SetResume). Ici, seulement le premier remplissage, sans IA.
-        using (var deja = Cmd(db, "SELECT texte FROM resumes WHERE personne_id = @p AND texte <> ''", ("@p", personne)))
+        // Le résumé est écrit par l'IA après chaque échange (SetResume). Ici, seulement le premier remplissage, sans IA :
+        // un résumé déjà écrit, supprimé à la main ou arrêté n'est jamais refait à partir des notes.
+        using (var deja = Cmd(db, "SELECT 1 FROM resumes WHERE personne_id = @p AND (texte <> '' OR jour <> '' OR auto = 0)", ("@p", personne)))
             if (deja.ExecuteScalar() is not null) return;
         var lignes = new List<string>();
         using (var c = Cmd(db, "SELECT texte FROM notes WHERE personne_id = @p AND archivee = 0 AND mode <> 'intime' ORDER BY id DESC LIMIT 10", ("@p", personne)))
@@ -893,12 +930,12 @@ CREATE TABLE IF NOT EXISTS migrations (
     }
 
     /// <summary>Correction faite à la main : le texte est remplacé, l'ancien part en archive. L'interrupteur automatique ne bouge pas.</summary>
-    public static void SetResumeManuel(SqliteConnection db, long personne, string texte)
+    public static void SetResumeManuel(SqliteConnection db, long personne, string texte, string motif = "correction")
     {
         var lignes = texte.Replace("\r", "").Split('\n').Select(l => l.Trim()).Where(l => l.Length > 0).Take(10);
         var propre = string.Join("\n", lignes);
         var (ancien, _, _) = ResumeComplet(db, personne);
-        if (ancien.Length > 0 && ancien != propre) ArchiverResume(db, personne, ancien, "correction");
+        if (ancien.Length > 0 && ancien != propre) ArchiverResume(db, personne, ancien, motif);
         using var up = Cmd(db,
             "INSERT INTO resumes(personne_id, texte, manuel, modifie_le, jour) VALUES(@p, @t, 0, @d, @j) " +
             "ON CONFLICT(personne_id) DO UPDATE SET texte = @t, modifie_le = @d, jour = @j",
@@ -906,7 +943,7 @@ CREATE TABLE IF NOT EXISTS migrations (
         up.ExecuteNonQuery();
     }
 
-    /// <summary>Interrupteur « mise à jour automatique ». Mode vide = résumé général ; sinon le résumé de ce mode (family ou intime).</summary>
+    /// <summary>Interrupteur « mise à jour automatique ». Mode vide = résumé général ; sinon le résumé de ce mode (intime).</summary>
     public static void SetResumeAuto(SqliteConnection db, long personne, bool auto, string mode)
     {
         if (mode.Length == 0)

@@ -140,6 +140,10 @@ public sealed class PageInventaire
                 case "/api/hud":
                     await EnvoyerAsync(rep, 200, "application/json", HudJson());
                     break;
+                case "/api/tenue":
+                    // Changement de tenue en cours (vide si aucun) et résultat du dernier.
+                    await EnvoyerJsonAsync(rep, 200, new { enCours = Inventaire.EnCours, dernier = Inventaire.DernierResultat });
+                    break;
                 case "/api/dossier":
                     var corps = await ListerAsync(ctx.Request.QueryString["chemin"] ?? "", ct);
                     await EnvoyerAsync(rep, 200, "application/json", corps);

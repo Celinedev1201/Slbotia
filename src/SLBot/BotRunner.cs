@@ -17,7 +17,6 @@ public sealed class BotRunner
     private BotConfig _cfg;
     private AiClient? _ai;
     private AiClient? _aiIntime;
-    private AiClient? _aiCalme;
     private readonly MemoryStore? _memory;
     private readonly ConversationManager _conv;
     private readonly KnownPeople? _known;
@@ -33,8 +32,7 @@ public sealed class BotRunner
         BaseBots.Preparer(cfg.Folder);
         _memory = cfg.MemoryEnabled && cfg.AiEnabled ? new MemoryStore(cfg.Folder, cfg.MaxNotesPerAvatar) : null;
         _aiIntime = cfg.IntimateAi is not null ? new AiClient(cfg.IntimateAi) : null;
-        _aiCalme = cfg.CalmAi is not null ? new AiClient(cfg.CalmAi) : null;
-        _conv = new ConversationManager(cfg, _ai, _aiIntime, _aiCalme, _memory);
+        _conv = new ConversationManager(cfg, _ai, _aiIntime, _memory);
         _known = _memory is not null ? new KnownPeople(cfg, _memory) : null;
         // Oreille musicale (VB-CABLE + Whisper local) : tous les bots, sauf les personnages enfants.
         _music = MusicListener.CreateFor(cfg);
@@ -55,8 +53,6 @@ public sealed class BotRunner
         if (_ai is not null) _ = _ai.CheckAsync(ct);
         if (_aiIntime is not null)
             Log.Info($"Mode intime prêt : IA du menu ({_cfg.IntimateAi!.AiModel}).");
-        if (_aiCalme is not null)
-            Log.Info($"Mode calme prêt : IA locale {_cfg.CalmAi!.AiModel} (commande !calme).");
         if (_ai is null)
             Log.Info("IA désactivée pour ce bot : il reste connecté sans répondre aux conversations.");
 
@@ -269,7 +265,6 @@ public sealed class BotRunner
             StyleExamples = fresh.StyleExamples,
             Reminder = fresh.Reminder,
             IntimateAi = fresh.IntimateAi,
-            CalmAi = fresh.CalmAi,
             IntimateAutoMinutes = fresh.IntimateAutoMinutes,
             CallNames = fresh.CallNames,
         };
@@ -299,15 +294,6 @@ public sealed class BotRunner
                 _aiIntime = merged.IntimateAi is null ? null : new AiClient(merged.IntimateAi);
                 changes.Add(merged.IntimateAi is null ? "mode intime retiré" : $"mode intime → {merged.IntimateAi.AiModel}");
             }
-
-            var calmeAvant = _cfg.CalmAi is null ? "" : AiKey(_cfg.CalmAi);
-            var calmeApres = merged.CalmAi is null ? "" : AiKey(merged.CalmAi);
-            if (calmeAvant != calmeApres)
-            {
-                remplaces.Add(_aiCalme);
-                _aiCalme = merged.CalmAi is null ? null : new AiClient(merged.CalmAi);
-                changes.Add(merged.CalmAi is null ? "mode calme retiré" : $"mode calme → {merged.CalmAi.AiModel}");
-            }
         }
 
         if (fresh.Persona != _cfg.Persona || fresh.Lore != _cfg.Lore || fresh.StyleExamples != _cfg.StyleExamples || fresh.Reminder != _cfg.Reminder)
@@ -320,7 +306,7 @@ public sealed class BotRunner
         if (changes.Count == 0) return;
 
         _cfg = merged;
-        _conv.ApplyAiConfig(merged, _ai, _aiIntime, _aiCalme);
+        _conv.ApplyAiConfig(merged, _ai, _aiIntime);
         foreach (var ancien in remplaces)
             if (ancien is not null) _ = Task.Run(ancien.RetireAsync);
 

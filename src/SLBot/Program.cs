@@ -23,8 +23,7 @@ if (args.Length >= 1 && args[0].Equals("--admin", StringComparison.OrdinalIgnore
     if (Console.IsInputRedirected)
     {
         var premiere = Console.In.ReadLine();
-        if (premiere is not null && premiere.StartsWith("motdepasse:", StringComparison.Ordinal))
-            SLBot.Memory.ConfigSource.Deverrouiller(dossierBotsAdmin, premiere["motdepasse:".Length..]);
+        if (premiere is not null) SLBot.Memory.ConfigSource.DeverrouillerAvecLigne(dossierBotsAdmin, premiere);
     }
     else
         SLBot.Memory.ConfigSource.DemanderEtDeverrouiller(dossierBotsAdmin,
@@ -43,13 +42,11 @@ if (args.Length < 1)
     return 1;
 }
 
-// Le panneau envoie le mot de passe maître en première ligne de l'entrée standard, avant tout le reste.
+// Le panneau envoie de quoi ouvrir la base (mot de passe maître ou clé) en première ligne de l'entrée standard, avant tout le reste.
 if (Console.IsInputRedirected)
 {
     var premiere = Console.In.ReadLine();
-    if (premiere is not null && premiere.StartsWith("motdepasse:", StringComparison.Ordinal))
-        SLBot.Memory.ConfigSource.Deverrouiller(args[0], premiere["motdepasse:".Length..]);
-    else if (premiere is not null && premiere.Trim().Equals("arret", StringComparison.OrdinalIgnoreCase))
+    if (premiere is not null && !SLBot.Memory.ConfigSource.DeverrouillerAvecLigne(args[0], premiere) && premiere.Trim().Equals("arret", StringComparison.OrdinalIgnoreCase))
         return 0;
 }
 
@@ -67,7 +64,7 @@ catch (Exception ex) when (ex is ConfigException or FormatException)
 var botName = Path.GetFileName(cfg.Folder.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
 Log.Init(cfg.LogFolder, botName);
 Log.AddSecret(cfg.Password);
-if (SLBot.Memory.ConfigSource.MotDePasseSession is { } motDePasseMaitre) Log.AddSecret(motDePasseMaitre);
+if (SLBot.Memory.ConfigSource.SecretSession is { } secretMaitre) Log.AddSecret(secretMaitre);
 foreach (var remarque in SLBot.Memory.ConfigSource.Remarques) Log.Warn(remarque);
 try { Console.Title = $"Bot SL — {botName}"; } catch { /* console sans titre */ }
 
@@ -80,14 +77,20 @@ Logger.SetLoggerFactory(LoggerFactory.Create(b =>
 }), "LibreMetaverse");
 
 Log.Info($"Démarrage du bot « {cfg.DisplayName} » (dossier {cfg.Folder}). Ctrl+C pour l'arrêter proprement.");
-// Estimation grossière : ~3,5 caractères par jeton en français.
-var characterChars = cfg.Persona.Length + cfg.Lore.Length;
+// Le personnage est lu dans la base (rôle actif), et relu à chaque réponse. Estimation grossière : ~3 caractères par jeton.
 if (cfg.AiEnabled)
-    Log.Info($"Personnage : {cfg.Persona.Length} caractères" + (cfg.Lore.Length > 0 ? $" + contexte.txt : {cfg.Lore.Length} caractères" : "") +
-             $" (environ {characterChars / 3} jetons sur {cfg.AiContextTokens}).");
-if (cfg.AiEnabled && characterChars / 3 > cfg.AiContextTokens * 0.6)
-    Log.Warn($"Personnage très long pour une mémoire de travail de {cfg.AiContextTokens} jetons : il reste peu de place pour la scène. " +
-             "Mets « taille_contexte = 24576 » (ou plus) dans la section [ia] de config.toml.");
+{
+    var role = SLBot.Memory.BaseBots.RoleActif(cfg.Folder);
+    var total = role.Noyau.Length + role.Persona.Length + role.Normal.Length + role.Family.Length;
+    if (total == 0)
+        Log.Warn("Personnage : AUCUN texte dans le rôle actif de la base. Le bot répondra sans personnalité : vérifie l'onglet Rôles de la page admin.");
+    else
+        Log.Info($"Personnage lu dans la base : {total} caractères (noyau {role.Noyau.Length}, histoire {role.Persona.Length}, " +
+                 $"profil Normal {role.Normal.Length}, profil Family {role.Family.Length}), environ {total / 3} jetons sur {cfg.AiContextTokens}.");
+    if (total / 3 > cfg.AiContextTokens * 0.6)
+        Log.Warn($"Personnage très long pour une mémoire de travail de {cfg.AiContextTokens} jetons : il reste peu de place pour la scène. " +
+                 "Augmente la taille du contexte (page admin, Base de données).");
+}
 if (cfg.MinorCharacter)
     Log.Info("Personnage mineur : garde-fou actif (aucun contenu sexuel ou romantique, quel que soit le modèle).");
 

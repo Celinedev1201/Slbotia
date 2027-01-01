@@ -108,13 +108,15 @@ Tu veux une IA ? Prépare-la maintenant avec l'[étape 7](#étape-7--choisir-une
 3. La fenêtre noire prépare le programme. La première fois, elle télécharge ses bibliothèques.
 4. Elle demande le **mot de passe maître**. Invente-le maintenant : **12 caractères au moins**. Rien ne s'affiche quand tu tapes, c'est normal. Valide avec Entrée.
 
-   **Note ce mot de passe.** Il est demandé à chaque lancement et ne peut pas être récupéré.
+   **Note ce mot de passe.** Il ne peut pas être récupéré. Il est demandé à chaque lancement, sauf si tu choisis « Ne plus demander sur ce PC » (voir plus bas).
 5. Deux pages s'ouvrent dans ton navigateur : **Bots SL** (<http://127.0.0.1:8765/>) et **Base des bots** (<http://127.0.0.1:8766/>).
 
 ![Page Bots SL au premier lancement, sans aucun bot](docs/1-page-vide.png)
 
 Laisse la fenêtre noire ouverte tant que tu utilises tes bots. Pour tout arrêter : clique dedans et fais Ctrl+C.
 La prochaine fois, double-clique simplement sur `Tout-lancer.bat` et donne ton mot de passe maître.
+
+**Facultatif, ne plus le taper à chaque fois :** page Base des bots, bouton **Base de données**, coche **Ne plus demander sur ce PC**. C'est protégé par ton compte Windows, seulement sur ce PC, pendant 30 jours ; ensuite il est redemandé une fois. À ne pas faire sur un PC partagé. Le bouton **Verrouiller et oublier ce PC** annule tout. Sur un autre PC, et pour exporter ou importer des clés, le mot de passe maître est toujours demandé.
 
 ### Étape 6 : ajouter et connecter ton bot
 
@@ -156,6 +158,8 @@ La clé est alors rangée, chiffrée, dans la base. Tu peux ensuite l'effacer de
 5. Déconnecte puis reconnecte le bot. Envoie-lui un message privé : il répond.
 
 ![Onglet Rôles, pour écrire la personnalité du bot](docs/3-roles.png)
+
+Onglet **Journal RP** : ce qui s'est dit dans le chat local autour du bot, un fichier par jour, à relire ou à télécharger en `.txt`. Les messages privés n'y sont pas, et le bot ne s'en sert jamais pour répondre. Garde-le pour toi.
 
 Le choix de l'IA vaut pour tous tes bots. Dans le chat local, le bot répond quand on dit son nom. En privé, il répond à toi et aux personnes qu'il connaît déjà, si elles disent son nom.
 
@@ -268,6 +272,7 @@ Si tu es déjà à jour, il te le dit et s'arrête.
 
 - le dossier `base` : il contient les conversations et les souvenirs de tes bots, **non chiffrés** ;
 - le dossier `bots`, avec `bots.toml` et les journaux ;
+- le **journal RP** (`bots\MonBot\journal-rp`, et les fichiers `.txt` téléchargés) : il contient les paroles d'autres personnes, qui n'ont pas dit oui à une diffusion ;
 - tes sauvegardes, tes clés, tes mots de passe et ton mot de passe maître ;
 - une capture d'écran de la fenêtre noire ou de la page Base des bots sans la relire.
 

@@ -36,6 +36,7 @@ identifiants*
 # Données propres aux bots (personnalités, mémoire, textures)
 /bots/*
 !/bots/bots.exemple.toml
+journal-rp*
 
 # Gros fichiers et outils locaux
 /modeles-whisper/

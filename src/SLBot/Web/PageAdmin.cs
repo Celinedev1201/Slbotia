@@ -35,8 +35,27 @@ internal static class PageAdmin
   input[type=checkbox] { width: auto; margin-right: .3rem; }
   .note { display: flex; gap: .5rem; align-items: baseline; flex-wrap: wrap; padding: .6rem 0; border-bottom: 1px dashed rgba(139, 92, 246, .25); }
   .note .texte { flex: 1 1 100%; }
-  .arch { color: #9b8fa8; text-decoration: line-through; }
   .ech { border-left: 4px solid var(--bleu); padding: .4rem .8rem; margin: .5rem 0; background: linear-gradient(90deg, #f3f9ff, #faf5ff); border-radius: 0 12px 12px 0; }
+  .rp { padding: .15rem 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .carte { border: 1px solid #e9d5ff; border-radius: 14px; padding: .6rem .9rem; margin: .6rem 0; background: #fdfbff; }
+  .note.carte { border-bottom: 1px solid #e9d5ff; }
+  .ech.carte { border-left: 4px solid var(--bleu); background: linear-gradient(90deg, #f3f9ff, #faf5ff); }
+  .resume .tete { color: var(--violet); font-weight: 600; }
+  .arch-resume.carte { border-left: 4px solid var(--violet); }
+  .sauvegarde.carte { border-left: 4px solid var(--vert); } .sauvegarde.echec { border-left-color: #f43f5e; }
+  .rangee { color: #7a6c88; }
+  .texte-long { white-space: pre-wrap; overflow-wrap: anywhere; }
+  .partie { margin: .4rem 0; } .partie b { color: var(--violet); font-size: .88rem; }
+  .pastilles { display: flex; flex-wrap: wrap; gap: .4rem; margin-bottom: .3rem; }
+  .etiquette { background: #f3e8ff; border-radius: 999px; padding: .05rem .6rem; font-weight: 400; margin-left: .4rem; }
+  .pastilles .etiquette { margin-left: 0; }
+  .onglets { display: flex; flex-wrap: wrap; margin: 1.4rem 0 .6rem; padding-top: .9rem; border-top: 1px solid rgba(139, 92, 246, .2); }
+  .onglets button { background: #fff; color: var(--violet); box-shadow: none; border: 2px solid #c4b5fd; }
+  .onglets button.actif { background: linear-gradient(135deg, var(--rose), var(--violet)); color: #fff; border-color: transparent; }
+  .filtres { display: flex; flex-wrap: wrap; gap: .2rem .9rem; align-items: end; }
+  .filtres input, .filtres select { display: block; width: auto; margin-bottom: .3rem; }
+  details { margin: .5rem 0; } summary { cursor: pointer; color: var(--violet); font-weight: 600; }
+  button:disabled { opacity: .45; cursor: default; }
   .avert { background: linear-gradient(90deg, #e0f7ff, #f3e8ff); border-radius: 14px; padding: .55rem .9rem; }
   #etat { color: var(--violet); font-size: .95rem; min-height: 1.3rem; font-weight: 700; }
   button { font: inherit; font-weight: 700; font-size: .92rem; padding: .45rem 1rem; margin: .2rem .3rem .2rem 0; border: 0; border-radius: 999px; color: #fff; background: linear-gradient(135deg, var(--rose), var(--violet)); box-shadow: 0 4px 0 rgba(88, 28, 135, .35); cursor: pointer; transition: transform .15s ease, box-shadow .15s ease, filter .15s ease; }
@@ -64,7 +83,7 @@ internal static class PageAdmin
     <button data-onglet="personnes">Personnes</button>
     <button data-onglet="fiches">Fiches</button>
     <button data-onglet="roles">Rôles</button>
-    <button data-onglet="textes">Textes</button>
+    <button data-onglet="journalrp">Journal RP</button>
     <button data-onglet="base">Base de données</button>
   </nav>
   <span id="etat"></span>
@@ -76,6 +95,7 @@ internal static class PageAdmin
     <li>Onglet <b>Personnes</b> : clique sur quelqu’un à gauche pour voir ce que le bot sait de lui, ses notes et ses échanges.</li>
     <li>Onglet <b>Fiches</b> : clique sur une fiche pour la modifier, ou sur « + Nouvelle fiche ». Change le texte, puis clique sur « Enregistrer ».</li>
     <li>Onglet <b>Rôles</b> : clique sur une version, puis sur « Activer cette version » pour changer la personnalité du bot.</li>
+    <li>Onglet <b>Journal RP</b> : choisis un jour pour relire ce qui s’est dit autour du bot, et télécharge le fichier .txt de la soirée.</li>
   </ol>
   <p class="petit">Les changements comptent dès le prochain message du bot. Rien à redémarrer.</p>
 </details>
@@ -87,7 +107,7 @@ internal static class PageAdmin
 const H = { 'Content-Type': 'application/json', 'X-SLBot-Admin': '1' };
 const $ = (id) => document.getElementById(id);
 const etat = $('etat'), gauche = $('gauche'), droite = $('droite'), selBot = $('bot');
-let onglet = 'personnes', personneId = null, ficheId = null, archives = false, filtre = '', canalFiltre = '';
+let onglet = 'personnes', personneId = null, ficheId = null, archives = false, filtre = '';
 let triListe = 'alpha', pagePersonnes = 1;
 
 function el(tag, texte, classe) {
@@ -125,7 +145,7 @@ async function demarrer() {
     afficher();
   } catch (e) { etat.textContent = e.message; }
 }
-selBot.onchange = () => { personneId = null; ficheId = null; afficher(); };
+selBot.onchange = () => { pageJours = 1; personneId = null; ficheId = null; afficher(); };
 document.querySelectorAll('nav button').forEach((b) => {
   b.onclick = () => { onglet = b.dataset.onglet; personneId = null; ficheId = null; afficher(); };
 });
@@ -134,7 +154,7 @@ function afficher() {
   if (onglet !== 'base' && !bot()) { etat.textContent = 'Choisis un bot dans le menu « Bot » en haut.'; return; }
   if (onglet === 'personnes') listePersonnes();
   else if (onglet === 'fiches') listeFiches();
-  else if (onglet === 'textes') listeTextes();
+  else if (onglet === 'journalrp') listeJournalRp();
   else if (onglet === 'base') listeBase();
   else listeRoles();
 }
@@ -203,165 +223,284 @@ function listePersonnes() {
   remplir();
 }
 
-let resumeTimer = null;
+// Chaque partie de la fiche se recharge seule : enregistrer une carte ne touche pas au reste de la page.
+let resumeTimer = null, rechargerResumes = [], rechargerNotes = [];
 function demarrerRafraichissement() {
-  if (!resumeTimer) resumeTimer = setInterval(rafraichirResumes, 30000);
+  if (!resumeTimer) resumeTimer = setInterval(() => rechargerResumes.forEach((f) => f()), 30000);
 }
-// Relit les résumés affichés toutes les 30 s, sans jamais écraser une saisie en cours.
-async function rafraichirResumes() {
-  if (!personneId || !droite.querySelector('textarea[data-mode]')) return;
-  const rm = await api('GET', `/api/personne/resumes-modes?id=${personneId}`).catch(() => null);
-  if (!rm) return;
-  for (const t of droite.querySelectorAll('textarea[data-mode]')) {
-    const mode = t.dataset.mode;
-    if (!rm[mode]) continue;
-    if (document.activeElement === t || t.value !== t.dataset.charge) continue;
-    t.value = rm[mode].texte || '';
-    t.dataset.charge = t.value;
+
+// Champs de la fiche : un texte tapé mais pas encore enregistré est gardé quand la fiche se recharge.
+function garder(champ, cle) { champ.dataset.cle = cle; champ.dataset.depart = champ.value; return champ; }
+async function sauver(cles, url, corps, ok) {
+  const r = await faire(() => api('POST', url, corps), ok);
+  if (!r) return; // refusé : rien n’est rechargé, le texte tapé reste à l’écran
+  for (const c of droite.querySelectorAll('[data-cle]')) if (cles.includes(c.dataset.cle)) c.dataset.depart = c.value;
+  await fichePersonne();
+}
+
+const NOMS_MODES = { normal: 'Normal', family: 'Family', intime: 'Intime' };
+const quand = (d) => d ? `${d.slice(8, 10)}/${d.slice(5, 7)}/${d.slice(0, 4)}` + (d.length > 11 ? ' à ' + d.slice(11, 16) : '') : '';
+const saisies = new Map();      // résumés en cours de modification : mode → texte tapé
+const etatPages = { notes: {}, echanges: { page: 1 }, archives: { page: 1 }, 'notes-archivees': { page: 1 } };
+let ongletBas = 'echanges', ficheAffichee = null;
+
+// Carte d’un résumé (normal = le résumé de la fiche, ou intime), toujours visible : son état, sa date, son texte et ses boutons.
+function carteResume(mode, nom, aide) {
+  const id = personneId;
+  const carte = el('div', null, 'carte resume');
+  carte.dataset.resume = mode;
+  const tete = el('div', null, 'tete'), corps = el('div');
+  carte.append(tete, corps);
+  const ecrire = async (url, donnees, ok) => {
+    const r = await faire(() => api('POST', url, { id, mode, ...donnees }), ok);
+    if (r) { saisies.delete(mode); await charger(); if (ongletBas === 'archives') rechargerBas(); }
+  };
+  let vu = null;
+  async function charger(auto) {
+    if (auto && (saisies.has(mode) || !carte.isConnected)) return;
+    const rm = auto ? await api('GET', `/api/personne/resumes-modes?id=${id}`).catch(() => null)
+                    : await faire(() => api('GET', `/api/personne/resumes-modes?id=${id}`));
+    if (!rm || !rm[mode] || (auto && saisies.has(mode))) return;
+    const r = rm[mode], image = JSON.stringify(r);
+    if (auto && image === vu) return;
+    vu = image;
+    afficher(r);
   }
+  function afficher(r) {
+    tete.replaceChildren(el('span', nom), el('span', r.texte ? `${r.texte.split('\n').length} ligne(s)` + (r.jour ? ', le ' + quand(r.jour) : '') : 'vide', 'petit etiquette'));
+    if (!r.auto) tete.appendChild(el('span', 'mise à jour arrêtée', 'petit etiquette'));
+    corps.replaceChildren(el('p', aide, 'petit'));
+    if (saisies.has(mode)) {
+      const t = el('textarea'); t.value = saisies.get(mode); t.rows = 8;
+      t.oninput = () => saisies.set(mode, t.value);
+      corps.append(t,
+        bouton('Enregistrer', () => ecrire('/api/personne/resume-mode', { texte: t.value }, nom + ' enregistré.')),
+        bouton('Annuler', () => { saisies.delete(mode); afficher(r); }));
+      return;
+    }
+    corps.append(el('div', r.texte || 'Aucun résumé pour l’instant.', 'texte-long' + (r.texte ? '' : ' petit')));
+    corps.appendChild(bouton('Modifier', () => { saisies.set(mode, r.texte); afficher(r); corps.querySelector('textarea').focus(); }));
+    corps.appendChild(bouton(r.auto ? 'Arrêter la mise à jour automatique' : 'Remettre en automatique', () =>
+      ecrire('/api/personne/resume-auto', { auto: !r.auto }, r.auto ? 'Mise à jour automatique arrêtée.' : 'Mise à jour automatique remise.')));
+    if (!r.texte) return;
+    if (mode === 'normal') corps.appendChild(bouton('Enregistrer en note', () =>
+      faire(() => api('POST', '/api/note/nouvelle', { personne: id, texte: r.texte }), 'Résumé enregistré en note.').then((ok) => { if (ok) fichePersonne(); })));
+    corps.appendChild(bouton('Supprimer', () => {
+      if (!confirm(`Supprimer le ${nom} ? Son texte reste lisible dans « Archives résumés ».` + (r.auto ? ' Le bot en écrira un nouveau au prochain échange.' : ''))) return;
+      ecrire('/api/personne/resume-effacer', {}, nom + ' supprimé.');
+    }, 'danger'));
+  }
+  rechargerResumes.push(() => charger(true));
+  return [carte, charger()];
+}
+
+// Carte d’une note, active ou archivée. « agir » envoie l’action puis recharge ce qui est affiché.
+function carteNote(n, agir, montrerMode) {
+  const row = el('div', null, 'note carte');
+  row.appendChild(el('div', (montrerMode ? (n.mode === 'intime' ? 'Mode Intime' : 'Modes Normal et Family') + ' · ' : '') +
+    (n.origine === 'ia' ? 'Écrite par l’IA' : 'Donnée par le propriétaire') + ' · ' + quand(n.cree_le.slice(0, 10)) + (n.verrouillee ? ' · verrouillée' : ''), 'petit texte'));
+  row.appendChild(el('div', n.texte, 'texte texte-long' + (n.archivee ? ' rangee' : '')));
+  row.appendChild(bouton('Modifier', () => {
+    const t = el('textarea'); t.value = n.texte; t.rows = 3; t.className = 'texte';
+    row.replaceChildren(t,
+      bouton('Enregistrer la note', () => agir('/api/note', { id: n.id, texte: t.value }, 'Note modifiée.')),
+      bouton('Annuler', () => row.replaceWith(carteNote(n, agir, montrerMode))));
+    t.focus();
+  }));
+  row.appendChild(bouton(n.archivee ? 'Désarchiver' : 'Archiver', () =>
+    agir('/api/note/archiver', { id: n.id, archivee: !n.archivee }, n.archivee ? 'Note désarchivée.' : 'Note archivée : elle est en bas de la fiche, onglet « Archives notes ».')));
+  if (!n.archivee) row.appendChild(bouton(n.verrouillee ? 'Déverrouiller' : 'Verrouiller', () =>
+    agir('/api/note/verrou', { id: n.id, verrouillee: !n.verrouillee }, n.verrouillee ? 'Note déverrouillée.' : 'Note verrouillée.')));
+  row.appendChild(bouton('Supprimer', () => {
+    if (confirm('Supprimer cette note pour de bon ?')) agir('/api/note/effacer', { id: n.id }, 'Note supprimée.');
+  }, 'danger'));
+  return row;
+}
+
+// Une section de notes (Normal et Family, ou Intime) : ajouter, modifier, archiver, désarchiver, verrouiller, supprimer.
+function sectionNotes(mode, titre, aide) {
+  const id = personneId, genre = mode === 'intime' ? ' intime' : '';
+  const bloc = el('div', null, 'notes-' + mode);
+  bloc.append(el('h3', titre), el('p', aide, 'petit'));
+  const champ = garder(el('textarea'), 'note-' + mode); champ.rows = 2; champ.style.minHeight = '3.5rem';
+  champ.placeholder = 'Nouvelle note' + genre;
+  bloc.append(el('label', 'Nouvelle note' + genre), champ);
+  const actives = el('div');
+  const agir = async (url, corps, ok) => {
+    const r = await faire(() => api('POST', url, corps), ok);
+    if (r) { await charger(); if (ongletBas === 'notes-archivees') rechargerBas(); }
+    return r;
+  };
+  bloc.appendChild(bouton('Ajouter une note' + genre, async () => {
+    const texte = champ.value.trim();
+    if (!texte) { etat.textContent = 'Écris d’abord la note.'; return; }
+    etatPages.notes[mode] = 1;
+    if (await agir('/api/personne/note-mode', { id, mode, texte }, 'Note' + genre + ' ajoutée.')) champ.value = champ.dataset.depart = '';
+  }));
+  bloc.appendChild(actives);
+  async function charger() {
+    const r = await faire(() => api('GET', `/api/personne/notes?id=${id}&mode=${mode}&page=${etatPages.notes[mode] || 1}`));
+    if (!r) return;
+    if (r.total) actives.replaceChildren(...r.notes.map((n) => carteNote(n, agir)), boutonsPages(r, (n) => { etatPages.notes[mode] = n; charger(); }));
+    else actives.replaceChildren(el('p', 'Aucune note active.', 'petit'));
+  }
+  rechargerNotes.push(charger);
+  return [bloc, charger()];
+}
+
+// Bas de la fiche : un seul des trois onglets est affiché, page par page.
+let rechargerBas = () => {};
+function basDeFiche() {
+  const id = personneId, bloc = el('div', null, 'bas'), barre = el('div', null, 'onglets'), filtres = el('div', null, 'filtres'), zone = el('div');
+  bloc.append(barre, filtres, zone);
+  const choix = (valeurs, f, cle) => {
+    const s = el('select');
+    for (const [v, t] of valeurs) { const o = el('option', t); o.value = v; s.appendChild(o); }
+    s.value = f[cle] || '';
+    s.onchange = () => { f[cle] = s.value; f.page = 1; remplir(); };
+    return s;
+  };
+  const jour = (f, cle) => {
+    const i = el('input'); i.type = 'date'; i.value = f[cle] || '';
+    i.onchange = () => { f[cle] = i.value; f.page = 1; remplir(); };
+    return i;
+  };
+  const champ = (texte, c) => { const l = el('label', texte); l.appendChild(c); return l; };
+  const MODES = [['', 'Tous les modes'], ['normal', 'Normal'], ['family', 'Family'], ['intime', 'Intime']];
+  function montrer() {
+    const f = etatPages[ongletBas];
+    barre.replaceChildren(...[['echanges', 'Derniers échanges'], ['archives', 'Archives résumés'], ['notes-archivees', 'Archives notes']].map(([v, t]) => {
+      const b = bouton(t, () => { ongletBas = v; montrer(); }, v === ongletBas ? 'actif' : '');
+      b.setAttribute('aria-pressed', v === ongletBas);
+      return b;
+    }));
+    filtres.replaceChildren();
+    if (ongletBas === 'echanges') {
+      const q = el('input'); q.type = 'search'; q.placeholder = 'Chercher un mot…'; q.value = f.q || '';
+      let attente;
+      q.oninput = () => { clearTimeout(attente); attente = setTimeout(() => { f.q = q.value; f.page = 1; remplir(); }, 300); };
+      filtres.append(champ('Recherche', q), champ('Canal', choix([['', 'Tous les canaux'], ['local', 'Chat local'], ['IM', 'IM']], f, 'canal')));
+    }
+    if (ongletBas !== 'notes-archivees') filtres.append(champ('Mode', choix(MODES, f, 'mode')), champ('Du', jour(f, 'du')), champ('Au', jour(f, 'au')));
+    return remplir();
+  }
+  let tour = 0;
+  async function remplir() {
+    const ici = ongletBas, f = etatPages[ici], moi = ++tour;
+    const r = await faire(() => api('GET', `/api/personne/${ici}?` + new URLSearchParams({ id, ...f })));
+    if (!r || moi !== tour) return; // une demande plus récente est partie entre-temps
+    f.page = r.page;
+    zone.replaceChildren(el('p', r.total ? `${r.total} ${ici === 'echanges' ? 'échange(s)' : ici === 'archives' ? 'archive(s)' : 'note(s) archivée(s), jamais données au bot'}` : 'Rien à afficher.', 'petit'),
+      ...(r[ici] || r.notes).map(ici === 'echanges' ? carteEchange : ici === 'archives' ? carteArchive : (n) => carteNote(n, agirNote, true)),
+      boutonsPages(r, async (n) => { f.page = n; await remplir(); bloc.scrollIntoView({ block: 'start' }); }));
+  }
+  const supprimer = (question, url, n, ok) => bouton('Supprimer', () => {
+    if (confirm(question)) faire(() => api('POST', url, { id: n }), ok).then((r) => { if (r) remplir(); });
+  }, 'danger');
+  const agirNote = async (url, corps, ok) => {
+    const r = await faire(() => api('POST', url, corps), ok);
+    if (r) { await remplir(); rechargerNotes.forEach((f) => f()); }
+    return r;
+  };
+  const partie = (titre, texte) => { const d = el('div', null, 'partie'); d.append(el('b', titre), el('div', texte, 'texte-long')); return d; };
+  const pastilles = (...t) => { const d = el('div', null, 'pastilles'); d.append(...t.map((x) => el('span', x, 'petit etiquette'))); return d; };
+  function carteEchange(e) {
+    const c = el('div', null, 'ech carte');
+    c.append(pastilles(quand(e.cree_le), e.canal === 'IM' ? 'IM' : 'Chat local', 'Mode ' + (NOMS_MODES[e.mode] || e.mode)), partie('Reçu', e.recu), partie('Répondu', e.repondu));
+    if (e.resume) c.appendChild(partie('Résumé', e.resume));
+    c.appendChild(supprimer('Supprimer cet échange du journal ?', '/api/echange/effacer', e.id, 'Échange supprimé.'));
+    return c;
+  }
+  const TYPES = { remplace: 'Remplacé par le bot', correction: 'Corrigé à la main', synthese: 'Condensé en note', supprime: 'Supprimé à la main' };
+  function carteArchive(a) {
+    const c = el('div', null, 'arch-resume carte');
+    c.append(pastilles(quand(a.cree_le), 'Mode ' + (NOMS_MODES[a.mode] || a.mode), TYPES[a.motif] || a.motif), el('div', a.texte, 'texte-long'),
+      supprimer('Supprimer cette archive pour de bon ?', '/api/archive-resume/effacer', a.id, 'Archive supprimée.'));
+    return c;
+  }
+  rechargerBas = remplir;
+  return [bloc, montrer()];
 }
 
 async function fichePersonne() {
   const p = await faire(() => api('GET', `/api/personne?id=${personneId}`));
   if (!p) return;
+  const tapes = new Map(), memeFiche = ficheAffichee === personneId, defile = memeFiche ? droite.scrollTop : 0;
+  if (memeFiche) {
+    for (const c of droite.querySelectorAll('[data-cle]')) if (c.value !== c.dataset.depart) tapes.set(c.dataset.cle, c.value);
+  } else {
+    // Autre personne : filtres, pages, cartes et onglet repartent de zéro.
+    saisies.clear(); ongletBas = 'echanges';
+    Object.assign(etatPages, { notes: {}, echanges: { page: 1 }, archives: { page: 1 }, 'notes-archivees': { page: 1 } });
+  }
+  ficheAffichee = personneId;
   droite.textContent = '';
+  rechargerResumes = [];
+  rechargerNotes = [];
   demarrerRafraichissement();
-  droite.appendChild(el('h2', p.affiche || p.compte || p.avatar));
-  droite.appendChild(el('p', 'Tout ce que le bot sait de cette personne. Les notes et le résumé servent à ce que le bot lui réponde juste, la prochaine fois.', 'petit'));
-  droite.appendChild(el('p', `Compte : ${p.compte || '—'} · Avatar : ${p.avatar} · Première vue : ${p.premiere_vue.slice(0, 10)} · Conversations : ${p.conversations}`, 'petit'));
-  if (p.archivee) droite.appendChild(el('p', 'Cette personne est archivée : le bot ne s’en sert plus.', 'avert'));
+  const lectures = [], moi = p.lien === 'proprietaire';
+  const poser = ([bloc, lecture]) => { droite.appendChild(bloc); lectures.push(lecture); };
+  const texteLibre = (titre, aide, valeur, cle, url, libelle, ok) => {
+    const t = garder(Object.assign(el('textarea'), { value: valeur || '', rows: 6 }), cle);
+    droite.append(el('h3', titre), el('p', aide, 'petit'), t,
+      bouton(libelle, () => sauver([cle], url, { id: personneId, texte: t.value }, ok)));
+  };
 
+  // 1. Identité, surnoms, lien
+  droite.appendChild(el('h2', p.affiche || p.compte || p.avatar));
+  droite.appendChild(el('p', `Compte : ${p.compte || '—'} · Avatar : ${p.avatar} · Première vue : ${quand(p.premiere_vue.slice(0, 10))} · Conversations : ${p.conversations}`, 'petit'));
+  if (p.archivee) droite.appendChild(el('p', 'Cette personne est archivée : le bot ne s’en sert plus.', 'avert'));
   droite.appendChild(el('h3', 'Identité'));
-  const cpt = el('input'); cpt.value = p.compte; cpt.placeholder = 'Nom d’utilisateur SL (ex. alice.resident)';
-  const aff = el('input'); aff.value = p.affiche; aff.placeholder = 'Nom affiché';
-  const sur = el('input'); sur.value = p.surnom; sur.placeholder = 'Surnoms donnés par le bot, ex. Ali, Lili';
-  droite.append(el('label', 'Nom d’utilisateur'), cpt, el('label', 'Nom affiché'), aff, el('label', 'Surnoms (séparés par des virgules)'), sur);
+  const cpt = el('input'); cpt.value = p.compte; cpt.placeholder = 'Nom d’utilisateur SL (ex. alice.resident)'; garder(cpt, 'compte');
+  const aff = el('input'); aff.value = p.affiche; aff.placeholder = 'Nom affiché'; garder(aff, 'affiche');
+  const sur = el('input'); sur.value = p.surnom; sur.placeholder = 'Surnoms donnés par le bot, ex. Ali, Lili'; garder(sur, 'surnom');
+  droite.append(el('label', 'Nom d’utilisateur'), cpt, el('label', 'Nom affiché'), aff, el('label', 'Surnoms et mots-clés (séparés par des virgules)'), sur);
+  droite.appendChild(bouton('Enregistrer la personne', () =>
+    sauver(['compte', 'affiche', 'surnom'], '/api/personne/modifier', { id: personneId, compte: cpt.value, affiche: aff.value, surnom: sur.value }, 'Personne enregistrée.')));
   droite.appendChild(el('h3', 'Lien : ' + ({ autre: 'Autre', famille: 'Famille', proprietaire: 'Propriétaire (toi)' }[p.lien] || p.lien)));
   const lienSel = el('select');
   for (const [v, l] of [['autre', 'Autre'], ['famille', 'Famille'], ['proprietaire', 'Propriétaire (toi)']]) { const o = el('option', l); o.value = v; if (p.lien === v) o.selected = true; lienSel.appendChild(o); }
   const imposSel = el('select');
   for (const [v, l] of [['', 'Normal (par défaut)'], ['family', 'Family imposé']]) { const o = el('option', l); o.value = v; if ((p.mode_impose || '') === v) o.selected = true; imposSel.appendChild(o); }
-  droite.append(el('label', 'Lien avec le personnage'), lienSel, el('label', 'Mode de cette personne'), imposSel);
+  droite.append(el('label', 'Lien avec le personnage'), lienSel);
+  if (moi) droite.appendChild(el('p', 'Ton mode est libre : Normal, Family ou Intime, celui que tu choisis avec le bot. Intime est réservé à toi.', 'petit'));
+  else droite.append(el('label', 'Mode de cette personne (jamais Intime)'), imposSel);
   droite.appendChild(bouton('Enregistrer le lien', () =>
-    faire(() => api('POST', '/api/personne/lien', { id: personneId, lien: lienSel.value, mode_impose: imposSel.value }), 'Lien enregistré.').then(fichePersonne)));
-  const rm = await faire(() => api('GET', `/api/personne/resumes-modes?id=${personneId}`));
-  if (rm) {
-    const blocs = [];
-    if (p.lien === 'proprietaire') blocs.push(['intime', 'Résumé Intime']);
-    for (const [mode, libelle] of blocs) {
-      const t = el('textarea'); t.value = rm[mode].texte || ''; t.rows = 6;
-      t.dataset.mode = mode; t.dataset.charge = t.value;
-      droite.append(el('h3', libelle + (rm[mode].auto === false ? ' (mise à jour arrêtée)' : '')), t);
-      droite.appendChild(bouton('Enregistrer le ' + libelle.toLowerCase(), () =>
-        faire(() => api('POST', '/api/personne/resume-mode', { id: personneId, mode, texte: t.value }), 'Résumé enregistré.').then(fichePersonne)));
-      droite.appendChild(bouton(rm[mode].auto === false ? 'Remettre en automatique' : 'Arrêter la mise à jour automatique', () => faire(() => api('POST', '/api/personne/resume-auto', { id: personneId, mode, auto: rm[mode].auto === false }), 'Interrupteur enregistré.').then(fichePersonne)));
-    }
-  }
-  if (p.lien === 'proprietaire') {
-    droite.appendChild(el('h3', 'Profil Intime (onglet Intime, réservé à toi)'));
-    droite.appendChild(el('p', 'Ce profil ne sert qu’en mode Intime, et seulement quand c’est toi qui parles. Aucune autre personne ne le voit ni ne le déclenche.', 'petit'));
-    const pi = el('textarea'); pi.rows = 8; pi.value = p.profil_intime || '';
-    droite.appendChild(pi);
-    droite.appendChild(bouton('Enregistrer le profil Intime', () => faire(() => api('POST', '/api/personne/profil-intime', { id: personneId, texte: pi.value }), 'Profil Intime enregistré.').then(fichePersonne)));
-  }
-  const notesMod = await faire(() => api('GET', `/api/personne/notes-modes?id=${personneId}`));
-  if (notesMod) {
-    const modes = [['partage', 'Normal et Famille (partagées)']];
-    if (p.lien === 'proprietaire') modes.push(['intime', 'Intime']);
-    for (const [mode, libelle] of modes) {
-      droite.appendChild(el('h3', 'Notes ' + libelle));
-      for (const n of notesMod.filter((x) => x.mode === mode)) {
-        droite.appendChild(el('div', `${n.texte}${n.archivee ? ' [archivée]' : ''}${n.verrouillee ? ' [verrouillée]' : ''} · ${n.origine} · ${n.cree_le.slice(0, 10)}`, n.archivee ? 'petit' : ''));
-        droite.appendChild(bouton(n.archivee ? 'Désarchiver' : 'Archiver', () =>
-          faire(() => api('POST', '/api/note/archiver', { id: n.id, archivee: !n.archivee }), 'Fait.').then(fichePersonne)));
-        droite.appendChild(bouton(n.verrouillee ? 'Déverrouiller' : 'Verrouiller', () =>
-          faire(() => api('POST', '/api/note/verrou', { id: n.id, verrouillee: !n.verrouillee }), 'Fait.').then(fichePersonne)));
-      }
-      const champ = el('textarea'); champ.rows = 2;
-      droite.append(champ);
-      droite.appendChild(bouton('Ajouter une note ' + libelle, () =>
-        faire(() => api('POST', '/api/personne/note-mode', { id: personneId, mode, texte: champ.value }), 'Note ajoutée.').then(fichePersonne)));
-    }
-  }
-  droite.appendChild(bouton('Enregistrer la personne', () => faire(() => api('POST', '/api/personne/modifier', { id: personneId, compte: cpt.value, affiche: aff.value, surnom: sur.value }), 'Personne enregistrée.').then(fichePersonne)));
+    sauver([], '/api/personne/lien', { id: personneId, lien: lienSel.value, mode_impose: imposSel.value }, 'Lien enregistré.')));
+  droite.appendChild(actionsPersonne(p));
 
-  droite.appendChild(el('h3', 'Histoire, passé, background (infos fixes)'));
-  droite.appendChild(el('p', 'Le passé et le fixe de cette personne : qui elle est pour le bot, ce qu’elle a vécu avec lui. Texte libre. Le résumé automatique ne touche jamais à ce champ.', 'petit'));
-  const fx = el('textarea'); fx.value = p.infos_fixes;
-  droite.appendChild(fx);
-  droite.appendChild(bouton('Enregistrer l’histoire', () => faire(() => api('POST', '/api/personne/infos', { id: personneId, texte: fx.value }), 'Infos fixes enregistrées.').then(fichePersonne)));
-  droite.appendChild(el('h3', 'Histoire famille (si le lien est Famille)'));
-  droite.appendChild(el('p', 'Texte à la main : qui sont ses proches, son histoire familiale. Donné au bot seulement quand le lien de cette personne est Famille.', 'petit'));
-  const hf = el('textarea'); hf.rows = 6; hf.value = p.resume_famille || '';
-  droite.appendChild(hf);
-  droite.appendChild(bouton('Enregistrer l’histoire famille', () => faire(() => api('POST', '/api/personne/resume-famille', { id: personneId, texte: hf.value }), 'Histoire famille enregistrée.').then(fichePersonne)));
-  const archive = await faire(() => api('GET', `/api/personne/archive-resume?id=${personneId}`));
-  droite.appendChild(el('h3', 'Archive du résumé (rien n’est effacé)'));
-  if (archive && archive.length) for (const a of archive) droite.appendChild(el('div', `${a.cree_le.slice(0, 16).replace('T', ' ')} · ${a.motif} : ${a.texte.replace(/\n/g, ' / ')}`, 'petit'));
-  else droite.appendChild(el('p', 'Aucune version archivée.', 'petit'));
-  droite.appendChild(el('h3', 'Histoire normal (mode Normal)'));
-  droite.appendChild(el('p', 'Texte à la main, donné au bot seulement quand cette personne est en mode Normal.', 'petit'));
-  const hn = el('textarea'); hn.rows = 6; hn.value = p.resume_normal || '';
-  droite.appendChild(hn);
-  droite.appendChild(bouton('Enregistrer l’histoire normal', () => faire(() => api('POST', '/api/personne/resume-normal', { id: personneId, texte: hn.value }), 'Histoire normal enregistrée.').then(fichePersonne)));
-  droite.appendChild(el('h3', 'Résumé (automatique, 10 lignes au plus)' + (p.resume_auto === false ? ' (mise à jour arrêtée)' : '')));
-  droite.appendChild(el('p', 'Écrit par l’IA après chaque échange avec cette personne : elle y garde les infos importantes (dates, RP en cours, projets). Les notes ci-dessous restent des ajouts à la main.', 'petit'));
-  const ta = el('textarea'); ta.value = p.resume; ta.dataset.mode = 'general'; ta.dataset.charge = ta.value;
-  droite.appendChild(ta);
-  droite.appendChild(bouton('Enregistrer le résumé', () => faire(() => api('POST', '/api/personne/resume', { id: personneId, texte: ta.value }), 'Résumé enregistré.').then(fichePersonne)));
-  droite.appendChild(bouton(p.resume_auto === false ? 'Remettre en automatique' : 'Arrêter la mise à jour automatique', () => faire(() => api('POST', '/api/personne/resume-auto', { id: personneId, auto: p.resume_auto === false }), 'Interrupteur enregistré.').then(fichePersonne)));
-  droite.appendChild(bouton('Enregistrer en note', () => {
-    const texte = ta.value.trim();
-    if (!texte) return;
-    faire(() => api('POST', '/api/note/nouvelle', { personne: personneId, texte }), 'Résumé enregistré en note.').then(fichePersonne);
-  }));
-  droite.appendChild(el('h3', 'Notes'));
-  droite.appendChild(el('p', 'Les notes sont ce que le bot retient de cette personne. Archiver cache une note, Supprimer l’efface pour de bon.', 'petit'));
-  const nouvelle = el('input'); nouvelle.placeholder = 'Nouvelle note (ex. aime le thé vert)';
-  droite.appendChild(nouvelle);
-  droite.appendChild(bouton('Ajouter une note', () => faire(() => api('POST', '/api/note/nouvelle', { personne: personneId, texte: nouvelle.value }), 'Note ajoutée.').then(fichePersonne)));
-  if (!p.notes.length) droite.appendChild(el('p', 'Aucune note.', 'petit'));
-  for (const n of p.notes.filter((x) => x.mode !== 'intime')) {
-    const row = el('div', null, 'note');
-    row.appendChild(el('span', n.texte, 'texte' + (n.archivee ? ' arch' : '')));
-    row.appendChild(el('span', (n.origine === 'ia' ? 'écrite par l’IA' : 'donnée par le propriétaire') + ' · ' + n.cree_le.slice(0, 10), 'petit'));
-    row.appendChild(bouton('Modifier', () => {
-      const t = prompt('Texte de la note :', n.texte);
-      if (t !== null) faire(() => api('POST', '/api/note', { id: n.id, texte: t }), 'Note modifiée.').then(fichePersonne);
-    }));
-    row.appendChild(bouton(n.archivee ? 'Remettre' : 'Archiver', () =>
-      faire(() => api('POST', '/api/note', { id: n.id, archivee: !n.archivee }), 'Note mise à jour.').then(fichePersonne)));
-    row.appendChild(bouton('Supprimer', () => {
-      if (!confirm('Supprimer cette note pour de bon ?')) return;
-      faire(() => api('POST', '/api/note/effacer', { id: n.id }), 'Note supprimée.').then(fichePersonne);
-    }, 'danger'));
-    droite.appendChild(row);
+  // 2 à 4. Intime : fiche du propriétaire seulement
+  if (moi) {
+    texteLibre('Profil Intime (réservé à toi)', 'Ce profil ne sert qu’en mode Intime, et seulement quand c’est toi qui parles. Aucune autre personne ne le voit ni ne le déclenche.',
+      p.profil_intime, 'profil-intime', '/api/personne/profil-intime', 'Enregistrer le profil Intime', 'Profil Intime enregistré.');
+    poser(carteResume('intime', 'Résumé Intime', 'Écrit par l’IA après chaque échange en mode Intime, et donné au bot seulement dans ce mode.'));
+    poser(sectionNotes('intime', 'Notes intimes', 'Données au bot seulement en mode Intime, quand c’est toi qui parles. Le bot peut en ajouter, corriger ou archiver les siennes. Elles ne vont jamais dans les notes normales.'));
   }
 
-  droite.appendChild(el('h3', 'Derniers échanges (journal complet)'));
-  if (!p.echanges.length) droite.appendChild(el('p', 'Aucun échange enregistré.', 'petit'));
-  const filtreCanal = el('select');
-  for (const [v, t] of [['', 'Tous les canaux'], ['local', 'Chat local seulement'], ['IM', 'IM seulement'], ['mode:normal', 'Mode Normal seulement'], ['mode:family', 'Mode Famille seulement'], ['mode:intime', 'Mode Intime seulement']]) {
-    const o = el('option', t); o.value = v; if (v === canalFiltre) o.selected = true; filtreCanal.appendChild(o);
-  }
-  filtreCanal.onchange = () => { canalFiltre = filtreCanal.value; fichePersonne(); };
-  droite.appendChild(el('label', 'Filtrer les échanges par canal'));
-  droite.appendChild(filtreCanal);
-  for (const e of p.echanges.filter((e) => !canalFiltre || (canalFiltre.startsWith('mode:') ? e.mode === canalFiltre.slice(5) : e.canal === canalFiltre))) {
-    const b = el('div', null, 'ech');
-    b.appendChild(el('div', `${e.cree_le.slice(0, 16).replace('T', ' ')} · ${e.canal} · mode ${e.mode || 'normal'}`, 'petit'));
-    b.appendChild(el('div', 'Reçu : ' + e.recu));
-    b.appendChild(el('div', 'Répondu : ' + e.repondu));
-    if (e.resume) b.appendChild(el('div', 'Résumé : ' + e.resume.replace(/\n/g, ' / '), 'petit'));
-    b.appendChild(bouton('Supprimer cet échange', () => {
-      if (!confirm('Supprimer cet échange du journal ?')) return;
-      faire(() => api('POST', '/api/echange/effacer', { id: e.id }), 'Échange supprimé.').then(fichePersonne);
-    }, 'danger'));
-    droite.appendChild(b);
-  }
+  // 5 à 7. Textes écrits à la main
+  texteLibre('Histoire, passé, background (infos fixes)', 'Le passé et le fixe de cette personne : qui elle est pour le bot, ce qu’elle a vécu avec lui. Le résumé automatique ne touche jamais à ce champ.',
+    p.infos_fixes, 'infos', '/api/personne/infos', 'Enregistrer l’histoire', 'Infos fixes enregistrées.');
+  texteLibre('Histoire famille (si le lien est Famille)', 'Qui sont ses proches, son histoire familiale. Donné au bot seulement quand le lien de cette personne est Famille.',
+    p.resume_famille, 'famille', '/api/personne/resume-famille', 'Enregistrer l’histoire famille', 'Histoire famille enregistrée.');
+  texteLibre('Histoire normal (mode Normal)', 'Texte à la main, donné au bot seulement quand cette personne est en mode Normal.',
+    p.resume_normal, 'normal', '/api/personne/resume-normal', 'Enregistrer l’histoire normal', 'Histoire normal enregistrée.');
 
+  // 8 à 10. Le résumé de la fiche (un seul, quel que soit le lien), puis les notes
+  poser(carteResume('normal', 'Résumé',
+    'Écrit par l’IA après chaque échange en mode Normal ou Family, 10 lignes au plus. Donné au bot dans ces deux modes, jamais en Intime.'));
+  poser(sectionNotes('partage', 'Notes normales (modes Normal et Family)', 'Ce que le bot retient de cette personne. Données au bot en mode Normal et Family, jamais en Intime. Archiver range une note dans l’onglet « Archives notes », en bas de la fiche ; Supprimer l’efface pour de bon.'));
+
+  // 11. Derniers échanges / Archives résumés / Archives notes
+  poser(basDeFiche());
+  for (const c of droite.querySelectorAll('[data-cle]')) if (tapes.has(c.dataset.cle)) c.value = tapes.get(c.dataset.cle);
+  await Promise.all(lectures);
+  droite.scrollTop = defile;
+}
+
+// Archiver, télécharger les dialogues, exporter, effacer.
+function actionsPersonne(p) {
   const bas = el('p');
-  bas.appendChild(bouton(p.archivee ? 'Restaurer' : 'Archiver', () => {
+  bas.appendChild(bouton(p.archivee ? 'Restaurer la personne' : 'Archiver la personne', () => {
     if (!p.archivee && !confirm('Archiver cette personne ? Ses notes et ses échanges restent dans la base.')) return;
     faire(() => api('POST', '/api/personne/archiver', { id: personneId, archivee: !p.archivee }), 'Fait.')
       .then(() => { listePersonnes(); fichePersonne(); });
@@ -373,14 +512,55 @@ async function fichePersonne() {
     bas.appendChild(lien);
   }
   const exp = el('a', 'Exporter (JSON)');
-  exp.href = `/api/personne/export?id=${personneId}`; exp.style.marginLeft = '.6rem';
+  exp.href = `/api/personne/export?id=${personneId}`;
   bas.appendChild(exp);
   if (p.archivee) bas.appendChild(bouton('Effacer définitivement', () => {
     if (!confirm('Effacer définitivement cette personne, ses notes et ses échanges ? C’est impossible à annuler.')) return;
     faire(() => api('POST', '/api/personne/effacer', { id: personneId }), 'Personne effacée.')
       .then(() => { personneId = null; listePersonnes(); droite.textContent = ''; });
   }, 'danger'));
-  droite.appendChild(bas);
+  return bas;
+}
+
+// ------------------------------------------------------------ journal RP
+
+let pageJours = 1;
+function boutonsPages(r, aller) {
+  const nav = el('div', null, 'pages');
+  if (r.pages <= 1) return nav;
+  const avant = bouton('‹ Préc.', () => aller(r.page - 1)), apres = bouton('Suiv. ›', () => aller(r.page + 1));
+  avant.disabled = r.page <= 1; apres.disabled = r.page >= r.pages;
+  nav.append(avant, el('span', ` page ${r.page} sur ${r.pages} `), apres);
+  return nav;
+}
+async function listeJournalRp() {
+  gauche.textContent = '';
+  gauche.appendChild(el('p', 'Tout ce que les personnages disent dans le chat local autour du bot, un fichier par jour. Pas de messages privés. Le bot ne relit jamais ce journal.', 'petit'));
+  const r = await faire(() => api('GET', `/api/journal-rp?bot=${bot()}&page=${pageJours}`));
+  if (!r) return;
+  pageJours = r.page;
+  if (!r.jours.length) { gauche.appendChild(el('p', 'Aucune soirée enregistrée pour l’instant. Le journal se remplit quand le bot est connecté.', 'petit')); return; }
+  for (const j of r.jours) {
+    const d = el('div', null, 'ligne'); d.dataset.jour = j.jour;
+    d.append(el('div', j.jour.split('-').reverse().join('/')), el('div', `${j.lignes} ligne(s)`, 'petit'));
+    d.onclick = () => {
+      for (const x of gauche.querySelectorAll('.ligne')) x.classList.toggle('actif', x === d);
+      jourRp(j.jour, 1);
+    };
+    gauche.appendChild(d);
+  }
+  gauche.appendChild(boutonsPages(r, (n) => { pageJours = n; listeJournalRp(); }));
+}
+async function jourRp(jour, page) {
+  const r = await faire(() => api('GET', `/api/journal-rp/jour?bot=${bot()}&jour=${jour}&page=${page}`));
+  if (!r) return;
+  droite.textContent = '';
+  droite.appendChild(el('h2', 'Soirée du ' + jour.split('-').reverse().join('/')));
+  const lien = el('a', 'Télécharger la soirée (.txt)');
+  lien.href = `/api/journal-rp.txt?bot=${bot()}&jour=${jour}`;
+  droite.append(lien, el('p', `${r.total} ligne(s)`, 'petit'), boutonsPages(r, (n) => jourRp(jour, n)));
+  for (const l of r.lignes) droite.appendChild(el('div', l, 'rp'));
+  droite.appendChild(boutonsPages(r, (n) => jourRp(jour, n)));
 }
 
 // ------------------------------------------------------------ fiches
@@ -530,7 +710,7 @@ function supprimerFournisseur(f) {
   if (!confirm('Supprimer « ' + f.nom + ' » de la base ? Les historiques et les dialogues ne sont pas touchés. Si un bot l’utilise, il faudra en choisir un autre.')) return;
   return faire(() => api('POST', '/api/fournisseur/supprimer', { nom: f.nom }), 'Fournisseur supprimé.').then(listeBase);
 }
-function sectionSauvegarde(liste, communs) {
+function sectionSauvegarde(premiere, communs) {
   const bloc = el('div', '', 'bloc');
   bloc.appendChild(el('h3', 'Sauvegarde de la base'));
   bloc.appendChild(el('p', 'Copie complète et cohérente de la base, datée, rangée hors du projet. Les clés chiffrées y figurent, jamais en clair.', 'petit'));
@@ -546,7 +726,7 @@ function sectionSauvegarde(liste, communs) {
       message.style.color = r.ok ? '#1f6b3a' : '#a11d1d';
       // Seul le journal est rafraîchi : la page ne se reconstruit pas, le message reste affiché.
       const liste = await faire(() => api('GET', '/api/sauvegardes'));
-      if (liste) journal.replaceChildren(lignesJournal(liste));
+      if (liste) remplirJournal(journal, liste);
     } catch (e) {
       message.style.color = '#a11d1d';
       message.textContent = 'Échec de la sauvegarde : ' + e.message;
@@ -599,20 +779,51 @@ function sectionSauvegarde(liste, communs) {
   bloc.appendChild(etatAuto);
 
   bloc.appendChild(el('h4', 'Journal des sauvegardes'));
-  journal.appendChild(lignesJournal(liste));
+  if (premiere) remplirJournal(journal, premiere);
+  else journal.appendChild(el('p', 'Chargement impossible (voir le message en haut).', 'petit'));
   bloc.appendChild(journal);
   return bloc;
 }
-function lignesJournal(liste) {
-  const zone = el('div', '');
-  if (!liste.length) zone.appendChild(el('div', 'Aucune sauvegarde pour l’instant.', 'petit'));
-  for (const s of liste) {
-    const ligne = el('div', (s.reussie ? 'Réussie' : 'ÉCHEC') + ' · ' + s.fait_le + ' · ' + (s.type === 'auto' ? 'automatique' : 'manuelle') +
-      ' · ' + Math.round((s.taille || 0) / 1024) + ' Ko · ' + s.resume, 'petit');
-    ligne.style.color = s.reussie ? '' : '#a11d1d';
-    zone.appendChild(ligne);
-  }
-  return zone;
+// Une page du journal : une carte par sauvegarde, avec une ligne par bot et par mode.
+function remplirJournal(zone, r) {
+  const carte = (s) => {
+    const c = el('div', null, 'sauvegarde carte' + (s.reussie ? '' : ' echec')), p = el('div', null, 'pastilles');
+    const ko = (s.taille || 0) / 1024;
+    p.append(...[quand(s.fait_le), s.reussie ? 'Réussie' : 'ÉCHEC', s.type === 'auto' ? 'Automatique' : 'Manuelle',
+      ko >= 1024 ? (ko / 1024).toFixed(1).replace('.', ',') + ' Mo' : Math.round(ko) + ' Ko'].map((t) => el('span', t, 'petit etiquette')));
+    c.append(p, el('div', s.reussie ? s.resume.replace(/^Par bot et par mode : /, '').replace(/\.$/, '').split(' ; ').join('\n') : s.resume, 'petit texte-long'));
+    return c;
+  };
+  zone.replaceChildren(el('p', r.total ? `${r.total} sauvegarde(s)` : 'Aucune sauvegarde pour l’instant.', 'petit'), ...r.sauvegardes.map(carte),
+    boutonsPages(r, async (n) => { const d = await faire(() => api('GET', '/api/sauvegardes?page=' + n)); if (d) { remplirJournal(zone, d); zone.scrollIntoView({ block: 'start' }); } }));
+}
+// « Ne plus demander sur ce PC » : case facultative et bouton pour tout oublier.
+function sectionDeverrouillage(premier) {
+  const bloc = el('div', '', 'bloc'), etat = el('p', '', 'petit'), ligne = el('label'), caseACocher = el('input');
+  caseACocher.type = 'checkbox';
+  ligne.append(caseACocher, ' Ne plus demander sur ce PC');
+  const montrer = (r) => {
+    caseACocher.checked = r.actif;
+    caseACocher.disabled = !r.actif && !r.activable;
+    etat.textContent = !r.disponible ? 'Possible seulement sous Windows.'
+      : r.actif ? `Activé sur ce PC jusqu’au ${r.expire}. Ensuite, ton mot de passe maître sera redemandé une fois.`
+      : r.activable ? 'Désactivé : ton mot de passe maître est demandé à chaque lancement.'
+      : 'Désactivé. Pour l’activer : relance Slbotia, tape ton mot de passe maître, puis coche la case.';
+  };
+  const oublier = async () => {
+    const r = await faire(() => api('POST', '/api/deverrouillage/oublier', {}), 'Ce PC est oublié : le mot de passe maître sera demandé au prochain lancement.');
+    if (r) montrer(r); else caseACocher.checked = !caseACocher.checked;
+  };
+  caseACocher.addEventListener('change', async () => {
+    if (!caseACocher.checked) return oublier();
+    const r = await faire(() => api('POST', '/api/deverrouillage/garder', {}), 'Ce PC ne demandera plus le mot de passe maître pendant 30 jours.');
+    if (r) montrer(r); else caseACocher.checked = false;
+  });
+  bloc.append(el('h3', 'Mot de passe maître sur ce PC'),
+    el('p', 'Le déverrouillage est protégé par ton compte Windows et reste sur ce PC : ni dans la base, ni dans les sauvegardes. Toute personne qui utilise ta session Windows pourra lancer Slbotia sans mot de passe. Exporter ou importer des clés le demande toujours.', 'petit'),
+    ligne, etat, bouton('Verrouiller et oublier ce PC', oublier));
+  if (premier) montrer(premier); else caseACocher.disabled = true;
+  return bloc;
 }
 function sectionCles() {
   const bloc = el('div', '', 'bloc');
@@ -728,11 +939,12 @@ async function listeBase() {
   gauche.textContent = '';
   droite.textContent = '';
   gauche.appendChild(el('h3', 'Fournisseurs d’IA'));
-  gauche.appendChild(el('p', 'La configuration est dans la base. Le bot la lit à sa connexion : une modification faite ici est prise en compte à la prochaine connexion. Le mot de passe maître est demandé au démarrage du panneau.', 'petit'));
+  gauche.appendChild(el('p', 'La configuration est dans la base. Le bot la lit à sa connexion : une modification faite ici est prise en compte à la prochaine connexion. Le mot de passe maître est demandé au démarrage du panneau, sauf si tu as coché « Ne plus demander sur ce PC ».', 'petit'));
   const fournisseurs = await faire(() => api('GET', '/api/fournisseurs-ia'));
   const reglages = await faire(() => api('GET', '/api/reglages'));
   const comptes = await faire(() => api('GET', '/api/comptes-bots'));
   const sauvegardes = await faire(() => api('GET', '/api/sauvegardes'));
+  const deverrouillage = await faire(() => api('GET', '/api/deverrouillage'));
   const communs = new Map((reglages || []).filter((r) => r.portee === 'commun').map((r) => [r.cle, valeurJson(r.valeur)]));
   gauche.appendChild(bouton('+ Ajouter un fournisseur', () => formulaireFournisseur(null)));
   if (!fournisseurs) gauche.appendChild(el('p', 'Fournisseurs : chargement impossible (voir le message en haut).', 'petit'));
@@ -761,7 +973,8 @@ async function listeBase() {
     const bots = [...new Set(reglages.filter((r) => r.portee !== 'commun' && r.portee !== 'intime').map((r) => r.portee))];
     for (const bot of bots) sure(bot, () => sectionReglages('Bot : ' + bot, '', reglages.filter((r) => r.portee === bot), null));
   }
-  sure('Sauvegarde', () => sectionSauvegarde(sauvegardes || [], communs));
+  sure('Sauvegarde', () => sectionSauvegarde(sauvegardes, communs));
+  sure('Mot de passe maître', () => sectionDeverrouillage(deverrouillage));
   sure('Clés', () => sectionCles());
   sure('Fusion', () => sectionFusion());
 }
@@ -795,19 +1008,6 @@ function formulaireFournisseur(f) {
   }));
 }
 
-async function listeTextes() {
-  gauche.textContent = '';
-  droite.textContent = '';
-  gauche.appendChild(el('p', 'Textes du bot, stockés dans la base. Contexte = connaissances et histoire du RP. Exemples = façon de parler. Rappel = consignes ajoutées au mode normal. Rappel calme = consignes ajoutées au mode calme.', 'petit'));
-  const tx = await faire(() => api('GET', `/api/textes?bot=${bot()}`));
-  if (!tx) return;
-  for (const [cle, libelle] of [['contexte', 'Contexte'], ['exemples', 'Exemples de style'], ['rappel', 'Rappel'], ['rappel_calme', 'Rappel calme']]) {
-    const t = el('textarea'); t.value = tx[cle] || ''; t.rows = 8;
-    droite.append(el('h3', libelle), t);
-    droite.appendChild(bouton('Enregistrer ' + libelle.toLowerCase(), () =>
-      faire(() => api('POST', '/api/textes', { bot: bot(), cle, texte: t.value }), 'Texte enregistré. Il sera pris au prochain démarrage du bot.')));
-  }
-}
 async function listeRoles() {
   gauche.textContent = '';
   const rs = await faire(() => api('GET', `/api/roles?bot=${bot()}`));

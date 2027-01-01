@@ -28,7 +28,7 @@ public static partial class PromptBuilder
     public static string BuildSystemPrompt(BotConfig cfg, Channel channel, AvatarRecord? who, bool isOwner,
         SimAccess regionAccess, string sceneSummary, IReadOnlyList<string> sceneLines,
         IReadOnlyList<CharacterSheet>? sheets = null, IReadOnlyList<string>? recentOpenings = null,
-        IReadOnlyList<string>? corps = null, string perspective = "", string lien = "", string reperes = "", bool approfondi = true, string histoireFamille = "", string histoireNormale = "")
+        IReadOnlyList<string>? corps = null, string perspective = "", string lien = "", string reperes = "", bool approfondi = true, string histoireFamille = "", string histoireNormale = "", bool intime = false)
     {
         var sb = new StringBuilder();
         // Modèle local : prompt économe (noyau, profil du mode, fiche, résumé, notes ; pas l'histoire complète, ni les exemples, ni le contexte, ni la musique).
@@ -157,16 +157,15 @@ public static partial class PromptBuilder
                 sb.AppendLine("- Infos fixes sur elle (toujours vraies, à garder) :");
                 foreach (var l in who.InfosFixes.Split('\n')) sb.AppendLine($"  {l}");
             }
-            // Résumé de la personne (10 lignes au plus) ; sinon, les notes brutes.
+            // Résumé de la personne (10 lignes au plus).
             if (who.Resume.Length > 0)
             {
                 sb.AppendLine("- Ce que tu retiens d'elle :");
                 foreach (var l in who.Resume.Split('\n')) sb.AppendLine($"  {l}");
             }
-            else
-            {
-                foreach (var n in who.Notes) sb.AppendLine($"- {n}");
-            }
+            // Notes actives du mode en cours (les notes archivées ne sont jamais données).
+            foreach (var n in who.Notes) sb.AppendLine($"- {n}");
+            if (intime) foreach (var n in who.NotesIntimeIa) sb.AppendLine($"- (ta note n°{n.Id}) {n.Texte}");
             // Derniers échanges (résumés courts seulement, jamais le journal complet).
             if (who.Echanges.Count > 0)
             {
@@ -176,9 +175,12 @@ public static partial class PromptBuilder
 
             sb.AppendLine();
             sb.AppendLine("=== Mémoire (balises invisibles) ===");
-            sb.AppendLine("- Si tu donnes ou changes un surnom à cette personne, ajoute à la toute fin : [SURNOM: le surnom]");
+            sb.AppendLine("- Si tu donnes un nouveau surnom à cette personne, en plus des autres, ajoute à la toute fin : [SURNOM: le surnom]");
             sb.AppendLine("- Si tu apprends une information durable et utile sur elle (goût, habitude, lien avec quelqu'un), " +
                           "ajoute à la toute fin : [NOTE: l'information en quelques mots, à la première personne pour toi (« je ») et avec son nom affiché, sans décrire son apparence]. Une seule note au maximum, et seulement si c'est nouveau.");
+            if (intime)
+                sb.AppendLine("- Ici, tes notes sont intimes : elles ne servent qu'en mode Intime. Si une de tes notes numérotées n'est plus juste, " +
+                              "ajoute à la toute fin [NOTE-CORRIGER 12: le nouveau texte], ou [NOTE-ARCHIVER 12] si elle ne sert plus (12 = son numéro).");
             sb.AppendLine("- Ces balises sont retirées avant l'envoi : personne ne les voit. N'en parle jamais.");
         }
 
@@ -259,8 +261,19 @@ public static partial class PromptBuilder
     public static int MaxTokensFor(int maxChars) => Math.Max(48, maxChars / 3 + 40);
 
     /// <summary>Extrait les balises [SURNOM: …] et [NOTE: …] et renvoie le texte nettoyé.</summary>
-    public static (string text, string? nickname, List<string> notes) ExtractMemoryTags(string reply)
+    public static (string text, string? nickname, List<string> notes, List<(long Id, string? Texte)> changements) ExtractMemoryTags(string reply)
     {
+        // Corrections et archivages de notes : lus et retirés d'abord.
+        var changements = new List<(long, string?)>();
+        foreach (Match m in ChangeTagRegex().Matches(reply))
+        {
+            if (!long.TryParse(m.Groups[2].Value, out var numero)) continue;
+            var archiver = m.Groups[1].Value.Equals("ARCHIVER", StringComparison.OrdinalIgnoreCase);
+            var nouveau = m.Groups[3].Value.Trim().Trim('"', '«', '»', ' ');
+            if (archiver) changements.Add((numero, null));
+            else if (nouveau.Length > 0) changements.Add((numero, nouveau));
+        }
+        reply = ChangeTagRegex().Replace(reply, "");
         string? nickname = null;
         var notes = new List<string>();
         foreach (Match m in TagRegex().Matches(reply))
@@ -273,8 +286,39 @@ public static partial class PromptBuilder
         }
         var text = TagRegex().Replace(reply, "");
         text = UnclosedTagRegex().Replace(text, ""); // balise coupée en fin de réponse
-        return (text.Trim(), nickname, notes);
+        return (text.Trim(), nickname, notes, changements);
     }
+
+    /// <summary>
+    /// RÈGLE DES RÉSUMÉS, la même pour tous les bots et tous les modes. Ne pas l'alléger ni la recopier ailleurs : chaque résumé
+    /// écrit par l'IA passe par ici. Le résumé parle de la personne de la fiche, par son nom, et jamais du bot lui-même.
+    /// </summary>
+    public static string RegleResume(string nom, string nomBot) =>
+        $"Ce résumé parle de {nom}. Écris son nom : « {nom} ». Jamais « l'interlocuteur », jamais « l'interlocutrice », jamais « la personne » sans nom, " +
+        "jamais une description de son apparence (regard, allure). " +
+        $"Dis ce que tu sais de {nom}, sa relation avec toi et les faits importants des échanges. " +
+        $"Tu es {nomBot} : écris « je » pour toi, seulement pour dire cette relation ou ces faits. " +
+        "Ne parle pas de ton identité, ni de ta philosophie, ni de toi-même. 10 lignes au maximum.";
+
+    /// <summary>Demande complète envoyée à l'IA pour réécrire le résumé d'une fiche. « fiche » : infos fixes et notes, ou vide (Intime).</summary>
+    public static string DemandeResume(string nom, string nomBot, string regleNoms, string consigneMode, IEnumerable<string> fiche,
+        string actuel, string regleDeJour, string recu, string repondu)
+    {
+        var parts = new List<string> { $"Tu tiens le résumé de {nom} sur sa fiche, en français. {RegleResume(nom, nomBot)} {regleNoms}", consigneMode, "Réponds seulement par les lignes du résumé, sans numéro." };
+        parts.AddRange(fiche);
+        if (actuel.Length > 0) parts.Add("Résumé actuel :\n" + actuel);
+        parts.Add(regleDeJour);
+        parts.Add($"Nouvel échange. {nom} dit : {recu}\nTu réponds : {repondu}");
+        return string.Join("\n\n", parts);
+    }
+
+    /// <summary>Lignes d'un résumé rendu par l'IA. Filet de sécurité : « l'interlocuteur » ou « l'interlocutrice » devient le nom de la personne.</summary>
+    public static List<string> LignesResume(string reponse, string nom) => reponse.Split('\n')
+        .Select(l => InterlocuteurRegex().Replace(l.Trim().TrimStart('-', '*', '•', ' '), m => char.ToLowerInvariant(m.Value[0]) == 'd' ? "de " + nom : m.Value.StartsWith("au", StringComparison.OrdinalIgnoreCase) ? "à " + nom : nom))
+        .Where(l => l.Length > 2).ToList();
+
+    [GeneratedRegex(@"\b(?:l['’]\s?|mon\s+|son\s+|ton\s+|cet(?:te)?\s+|une?\s+|d['’]une?\s+)interlocut(?:eur|rice)\b", RegexOptions.IgnoreCase)]
+    private static partial Regex InterlocuteurRegex();
 
     public static List<ChatMessage> BuildCompactionRequest(AvatarRecord who, string nomBot, int maxNotes)
     {
@@ -286,6 +330,9 @@ public static partial class PromptBuilder
         foreach (var n in who.Notes) sb.AppendLine(n);
         return new List<ChatMessage> { new("user", sb.ToString()) };
     }
+
+    [GeneratedRegex(@"\[\s*NOTE-(CORRIGER|ARCHIVER)\s+(?:n°\s*)?(\d{1,12})\s*(?::\s*([^\]]{0,200}))?\]", RegexOptions.IgnoreCase)]
+    private static partial Regex ChangeTagRegex();
 
     [GeneratedRegex(@"\[\s*(SURNOM|NOTE)\s*:\s*([^\]]{1,200})\]", RegexOptions.IgnoreCase)]
     private static partial Regex TagRegex();

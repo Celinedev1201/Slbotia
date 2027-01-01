@@ -9,6 +9,7 @@ namespace SLBot.Memory;
 /// Clé dérivée du mot de passe maître (PBKDF2-SHA256), chiffrement AES-256-GCM.
 /// Fonctionne pareil sous Windows et Linux : rien ne dépend du PC ni du compte système.
 /// Le mot de passe maître n'est jamais stocké. Sans lui, les secrets sont irrécupérables.
+/// Seule exception, facultative : la clé dérivée gardée par Windows sur ce PC (DeverrouillagePC).
 /// </summary>
 public sealed class Coffre
 {
@@ -78,6 +79,27 @@ CREATE TABLE IF NOT EXISTS coffre (
         }
         return verifie;
     }
+
+    /// <summary>Ouvre le coffre avec sa clé (gardée sur ce PC, ou transmise par le panneau). Null si elle ne correspond pas à cette base.</summary>
+    public static Coffre? OuvrirAvecCle(SqliteConnection db, byte[] cle)
+    {
+        using var c = db.CreateCommand();
+        c.CommandText = "SELECT temoin FROM coffre WHERE id = 1";
+        if (cle.Length != 32 || c.ExecuteScalar() is not string temoin) return null;
+        var coffre = new Coffre(cle);
+        try { return coffre.Dechiffrer(temoin) == Temoin ? coffre : null; }
+        catch (CryptographicException) { return null; }
+    }
+
+    /// <summary>Sel du coffre (non secret). Null si la base n'a pas encore de coffre.</summary>
+    public static byte[]? Sel(SqliteConnection db)
+    {
+        using var c = db.CreateCommand();
+        c.CommandText = Schema + "SELECT sel FROM coffre WHERE id = 1";
+        return c.ExecuteScalar() is string sel ? Convert.FromBase64String(sel) : null;
+    }
+
+    internal byte[] Cle => _cle;
 
     public string Chiffrer(string clair)
     {
