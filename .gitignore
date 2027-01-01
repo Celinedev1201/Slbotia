@@ -1,0 +1,43 @@
+# Programme compilé
+/.maj-en-cours/
+bin/
+obj/
+/app/
+
+# Base de données (conversations, notes, noms de personnes)
+/base/
+*.db
+*.db-*
+*.sqlite*
+*.slbot-cles
+
+# Journaux
+logs/
+*.log
+
+# Sauvegardes et anciennes versions
+/archive/
+sauvegarde*/
+*.bak
+*.bak-*
+*.bak2
+
+# Réglages, clés et mots de passe
+*.toml
+!*.exemple.toml
+.env
+.env.*
+identifiants*
+*.key
+*.pem
+*.pfx
+*.p12
+
+# Données propres aux bots (personnalités, mémoire, textures)
+/bots/*
+!/bots/bots.exemple.toml
+
+# Gros fichiers et outils locaux
+/modeles-whisper/
+/linden/
+.claude/

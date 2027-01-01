@@ -1,0 +1,13 @@
+# Modèle de réglages. Au premier lancement, Tout-lancer.bat le copie sous le nom bots.toml.
+# Remplis bots.toml, jamais ce fichier-ci. Ne partage jamais bots.toml.
+
+# Ton compte Second Life à toi (pas celui du bot) : « prenom.nom », « prenom » ou ton UUID.
+# Seul ce compte peut donner des ordres aux bots.
+proprietaire = ""
+
+# Clé de l'IA en ligne (facultatif). Une seule suffit, selon le service choisi.
+[cles]
+gemini = ""
+OPENROUTER_API_KEY = ""
+
+# Les bots s'ajoutent ensuite sur la page de connexion : rien à écrire ici.

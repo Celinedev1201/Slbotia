@@ -1,0 +1,5 @@
+# Exemple de réglages de la page admin de la base.
+# Pour les changer : copie ce fichier dans base\admin.toml et modifie-le.
+# Sans ce fichier, la page reste sur le port 8766.
+[admin]
+port = 8766

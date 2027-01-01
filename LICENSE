@@ -1,0 +1,48 @@
+LICENCE D'USAGE PERSONNEL — SLBotIA
+
+Copyright (c) 2026-2027 Théoa. Tous droits réservés.
+
+Ce dépôt est public pour pouvoir être installé facilement. Ce n'est pas un
+logiciel libre : seuls les usages écrits ci-dessous sont autorisés.
+
+1. CE QUI EST AUTORISÉ
+   Les copines et copains de Théoa, c'est-à-dire les personnes à qui Théoa
+   propose d'utiliser SLBotIA, peuvent gratuitement :
+   - télécharger, compiler et installer SLBotIA sur leurs propres ordinateurs ;
+   - l'utiliser avec leurs propres bots, pour un usage personnel ;
+   - remplir leurs réglages, et installer les scripts et l'image du HUD dans
+     Second Life pour leur propre usage.
+   Remplir ses réglages n'est pas une modification au sens de l'article 2.
+
+2. CE QUI EST INTERDIT SANS L'ACCORD ÉCRIT DE THÉOA
+   - modifier le code, les scripts ou les images, ou en tirer une autre version ;
+   - redistribuer SLBotIA, en entier ou en partie, modifié ou non, gratuitement
+     ou non, y compris dans Second Life ;
+   - tout usage commercial : vente, location, service payant ou intégration
+     dans un produit ou un service payant.
+
+3. MENTION D'AUTEUR
+   La mention « SLBotIA, par Théoa » et ce fichier doivent rester présents dans
+   toute copie.
+
+4. ÉLÉMENTS DE TIERS
+   Cette licence ne couvre que ce qui appartient à Théoa. Les bibliothèques
+   téléchargées à la compilation gardent leur propre licence et leurs auteurs :
+   - LibreMetaverse et LibreMetaverse.RLV : BSD-3-Clause
+   - Microsoft.Data.Sqlite : MIT
+   - SQLitePCLRaw : Apache-2.0
+   - NAudio (Core, Wasapi) et NLayer : MIT
+   - Whisper.net et Whisper.net.Runtime : MIT
+   Les modèles d'IA et les services en ligne ont aussi leurs propres conditions.
+   Les droits que la loi ou les conditions de GitHub accordent à toute personne
+   restent inchangés.
+
+5. SANS GARANTIE
+   SLBotIA est fourni tel quel, sans aucune garantie. Dans les limites de la
+   loi, Théoa n'est pas responsable des dommages liés à son utilisation. Chaque
+   personne respecte les règles de Second Life pour ses propres bots.
+
+6. FIN DE L'AUTORISATION
+   L'autorisation prend fin si ces règles ne sont pas respectées.
+
+Pour demander un accord écrit, contacter Théoa.
