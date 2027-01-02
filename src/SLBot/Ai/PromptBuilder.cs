@@ -176,8 +176,8 @@ public static partial class PromptBuilder
             sb.AppendLine();
             sb.AppendLine("=== Mémoire (balises invisibles) ===");
             sb.AppendLine("- Si tu donnes un nouveau surnom à cette personne, en plus des autres, ajoute à la toute fin : [SURNOM: le surnom]");
-            sb.AppendLine("- Si tu apprends une information durable et utile sur elle (goût, habitude, lien avec quelqu'un), " +
-                          "ajoute à la toute fin : [NOTE: l'information en quelques mots, à la première personne pour toi (« je ») et avec son nom affiché, sans décrire son apparence]. Une seule note au maximum, et seulement si c'est nouveau.");
+            sb.AppendLine($"- Quand quelque chose d'important te marque chez {who.BestName}, garde-le en note. C'est important si ça peut faire avancer le jeu de rôle par la suite. C'est toi qui décides quoi et quand. Si rien n'est important, ne note rien. " +
+                          "Pour noter, ajoute à la toute fin : [NOTE: l'information en quelques mots, à la première personne pour toi (« je ») et avec son nom affiché, sans décrire son apparence]. Une seule note au maximum, et rien que tu aies déjà noté.");
             if (intime)
                 sb.AppendLine("- Ici, tes notes sont intimes : elles ne servent qu'en mode Intime. Si une de tes notes numérotées n'est plus juste, " +
                               "ajoute à la toute fin [NOTE-CORRIGER 12: le nouveau texte], ou [NOTE-ARCHIVER 12] si elle ne sert plus (12 = son numéro).");
